@@ -1,0 +1,70 @@
+/* @name 模板主题
+   @author 你的名字
+   @mode light
+
+   ── MD Reader 主题模板 ──────────────────────────────
+
+   稳定接口：只有下面的 --mdr-* 变量和应用自己的 mdr- 开头
+   类名是稳定接口。针对编辑内核内部结构（.milkdown、
+   .ProseMirror 等）写的规则能用，但应用升级后可能失效。
+
+   主题不能联网：远程地址会被内容安全策略拦截，远程字体、
+   远程图片都发不出请求。同目录的图片可以用
+   url(./图片.png) 引用（png、jpg、gif、webp、svg，单张
+   不超过 5MB），会被自动内联。
+
+   文件放在主题文件夹里即可在设置面板中选用；改文件即时
+   生效。头注释的 @name / @author / @mode 都要写，
+   @mode 只能是 light 或 dark。 */
+
+:root {
+  /* 窗口与侧栏 */
+  --mdr-window-bg: transparent;            /* 窗口底色，transparent 透出系统材质 */
+  --mdr-sidebar-bg: rgba(245, 245, 247, 0.62); /* 侧栏底色，建议带透明度透出毛玻璃 */
+  --mdr-sidebar-opacity: 1;                /* 侧栏底色层的不透明度（不影响侧栏内容） */
+  --mdr-border: rgba(0, 0, 0, 0.08);       /* 分隔线、描边 */
+
+  /* 文档 */
+  --mdr-doc-bg: #ffffff;                   /* 文档底色 */
+  --mdr-doc-pattern: none;                 /* 文档背景图案，如 url(./纸纹.png) */
+  --mdr-text: #1d1d1f;                     /* 正文颜色 */
+  --mdr-heading: #1d1d1f;                  /* 标题颜色 */
+  --mdr-muted: #6e6e73;                    /* 次要文字（引用、说明、占位） */
+
+  /* 强调与交互 */
+  --mdr-accent: #0071e3;                   /* 强调色（按钮、当前项、光标提示） */
+  --mdr-link: #0066cc;                     /* 链接颜色 */
+  --mdr-hover: rgba(0, 0, 0, 0.05);        /* 悬停底色 */
+  --mdr-active: rgba(0, 0, 0, 0.08);       /* 按下 / 选中底色 */
+  --mdr-selection: rgba(0, 113, 227, 0.18);/* 编辑器选区 */
+  --mdr-shadow: 0 8px 30px rgba(0, 0, 0, 0.12); /* 浮层阴影 */
+  --mdr-danger: #d70015;                   /* 危险操作（删除、错误） */
+
+  /* 代码块 */
+  --mdr-code-bg: #f5f5f7;                  /* 代码块底色 */
+  --mdr-code-text: #1d1d1f;                /* 代码文字颜色 */
+  --mdr-syntax-keyword: #9b2393;           /* 关键字 */
+  --mdr-syntax-string: #c41a16;            /* 字符串 */
+  --mdr-syntax-number: #1c00cf;            /* 数字 */
+  --mdr-syntax-comment: #707f8c;           /* 注释 */
+  --mdr-syntax-function: #326d74;          /* 函数名 */
+  --mdr-syntax-type: #0f6674;              /* 类型名 */
+
+  /* 字体与排版 */
+  --mdr-font-latin: 'Inter Variable';      /* 西文正文字体 */
+  --mdr-font-cjk: 'Microsoft YaHei UI';    /* 中文正文字体 */
+  --mdr-font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace; /* 代码字体 */
+  --mdr-font-size: 16px;                   /* 正文字号 */
+  --mdr-line-height: 1.75;                 /* 正文行高 */
+  --mdr-doc-width: 720px;                  /* 正文栏最大宽度 */
+  --mdr-radius: 10px;                      /* 圆角（卡片、按钮、代码块） */
+  --mdr-space: 8px;                        /* 基础间距单位 */
+
+  /* 可选：界面字体（侧栏、标题栏、设置面板等界面文字，与正文分开）。
+     不写时用默认 'Inter Variable', 'Microsoft YaHei UI' 加系统回退；
+     主题只改正文字体的话不需要写它。 */
+  /* --mdr-font-ui: 'Inter Variable', 'Microsoft YaHei UI', sans-serif; */
+
+  /* --mdr-scale 不属于主题接口：它由应用按文档区宽度计算（1~1.25，
+     窗口够宽时把正文整体放大），主题不要设置它。 */
+}

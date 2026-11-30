@@ -1,0 +1,37 @@
+/* @name Apple 浅色
+   @author MD Reader
+   @mode light */
+:root {
+  --mdr-window-bg: transparent;
+  --mdr-sidebar-bg: rgba(245, 245, 247, 0.62);
+  --mdr-sidebar-opacity: 1;
+  --mdr-doc-bg: #ffffff;
+  --mdr-doc-pattern: none;
+  --mdr-text: #1d1d1f;
+  --mdr-heading: #1d1d1f;
+  --mdr-muted: #6e6e73;
+  --mdr-accent: #0071e3;
+  --mdr-link: #0066cc;
+  --mdr-border: rgba(0, 0, 0, 0.08);
+  --mdr-code-bg: #f5f5f7;
+  --mdr-syntax-keyword: #9b2393;
+  --mdr-syntax-string: #c41a16;
+  --mdr-syntax-number: #1c00cf;
+  --mdr-syntax-comment: #707f8c;
+  --mdr-syntax-function: #326d74;
+  --mdr-syntax-type: #0f6674;
+  --mdr-code-text: #1d1d1f;
+  --mdr-font-latin: 'Inter Variable';
+  --mdr-font-cjk: 'Microsoft YaHei UI';
+  --mdr-font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace;
+  --mdr-font-size: 16px;
+  --mdr-line-height: 1.75;
+  --mdr-doc-width: 720px;
+  --mdr-radius: 10px;
+  --mdr-space: 8px;
+  --mdr-hover: rgba(0, 0, 0, 0.05);
+  --mdr-active: rgba(0, 0, 0, 0.08);
+  --mdr-selection: rgba(0, 113, 227, 0.18);
+  --mdr-shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
+  --mdr-danger: #d70015;
+}

@@ -1,0 +1,93 @@
+import { expect, test } from 'vitest'
+import { blockPlainText, buildBaseline, mergeForSave, prepareSave, relaxEscapes, splitBlocks } from './sourceMap'
+
+const norm = (s: string) =>
+  s.replace(/\r\n/g, '\n').replace(/^\* /gm, '- ').replace(/\n{3,}/g, '\n\n')
+
+const SRC = '# T\r\n\r\n\r\n* a\r\n* b\r\n\r\npara one\r\n\r\n```js\r\nx\r\n```\r\n'
+test('split invariant', () => {
+  for (const s of ['', '\n\n# a\n', SRC, 'x']) {
+    const b = splitBlocks(s)
+    expect(b.leading + b.blocks.map(x => x.text + x.gapAfter).join('')).toBe(s)
+  }
+})
+test('unedited merges back byte-identical', () => {
+  const base = buildBaseline(SRC, norm(SRC))!
+  expect(mergeForSave(base, norm(SRC), '\r\n')).toBe(SRC)
+})
+test('editing one block leaves the others untouched', () => {
+  const base = buildBaseline(SRC, norm(SRC))!
+  const out = mergeForSave(base, norm(SRC).replace('para one', 'para two'), '\r\n')
+  expect(out).toBe(SRC.replace('para one', 'para two'))
+})
+test('edited list is normalized, neighbours are not', () => {
+  const base = buildBaseline(SRC, norm(SRC))!
+  const out = mergeForSave(base, norm(SRC).replace('- b', '- b2'), '\r\n')
+  expect(out).toBe('# T\r\n\r\n- a\r\n- b2\r\n\r\npara one\r\n\r\n```js\r\nx\r\n```\r\n')
+})
+test('insert, delete and reorder keep matched blocks verbatim', () => {
+  const base = buildBaseline('* a\n\n\nB\n\nC\n', '- a\n\nB\n\nC\n')!
+  expect(mergeForSave(base, '- a\n\nNEW\n\nB\n\nC\n', '\n')).toBe('* a\n\nNEW\n\nB\n\nC\n')
+  expect(mergeForSave(base, '- a\n\nC\n', '\n')).toBe('* a\n\nC\n')
+  expect(mergeForSave(base, 'C\n\n- a\n', '\n')).toContain('* a')
+})
+test('structure mismatch gives null', () => {
+  expect(buildBaseline('a\n\n[x]: http://e.com\n', 'a\n')).toBeNull()
+})
+test('empty document', () => {
+  const base = buildBaseline('', '')!
+  expect(mergeForSave(base, '', '\n')).toBe('')
+  expect(mergeForSave(base, 'hello\n', '\n')).toBe('hello\n')
+})
+test('same structure but lost text gives null', () => {
+  expect(buildBaseline('a [^1] b\n', 'a b\n')).toBeNull()
+})
+test('relaxEscapes drops needless escapes', () => {
+  expect(relaxEscapes('use snake\\_case\\_name and @\\~/.kimi-code/AGENTS.md\n'))
+    .toBe('use snake_case_name and @~/.kimi-code/AGENTS.md\n')
+  expect(relaxEscapes('2 \\* 5 = 10\n')).toBe('2 * 5 = 10\n')
+  expect(relaxEscapes('\\# keep, drop snake\\_case\n')).toBe('\\# keep, drop snake_case\n')
+})
+test('relaxEscapes keeps escapes that change meaning', () => {
+  for (const s of ['\\# not a heading\n', '1\\. not a list\n', '`a\\_b`\n', '```\na\\_b\n```\n', 'plain text\n']) {
+    expect(relaxEscapes(s)).toBe(s)
+  }
+  const s = '\\*not emphasis\\*\n'
+  expect(blockPlainText(relaxEscapes(s))).toBe('*not emphasis*')
+})
+test('edited block gains no new escapes', () => {
+  const src = 'use snake_case_name here\n\n@~/.kimi-code/AGENTS.md\n'
+  const base = buildBaseline(src, 'use snake\\_case\\_name here\n\n@\\~/.kimi-code/AGENTS.md\n')!
+  expect(mergeForSave(base, 'use snake\\_case\\_name here now\n\n@\\~/.kimi-code/AGENTS.md\n', '\n'))
+    .toBe('use snake_case_name here now\n\n@~/.kimi-code/AGENTS.md\n')
+})
+test('prepareSave: plain edit needs no fallback', () => {
+  const base = buildBaseline(SRC, norm(SRC))!
+  const cur = norm(SRC).replace('para one', 'para two')
+  const out = prepareSave(base, cur, '\r\n')
+  expect(out.fallback).toBe('none')
+  expect(out.body).toBe(mergeForSave(base, cur, '\r\n'))
+  expect(out.next).not.toBeNull()
+})
+test('prepareSave: fused list forces neighbor unmatched', () => {
+  const base = buildBaseline('* a\n\n- b\n', '- a\n\n* b\n')!
+  const out = prepareSave(base, '- a2\n\n* b\n', '\n')
+  expect(out.fallback).toBe('neighbors')
+  expect(out.body).toBe('- a2\n\n* b\n')
+  expect(out.next).not.toBeNull()
+})
+test('image-only paragraph with mismatched alt refuses the baseline', () => {
+  // the commonmark image node keeps alt, so serialized == source and the
+  // normal plain-text compare already matches; a differing serialization
+  // must still refuse rather than silently rewrite the paragraph
+  expect(buildBaseline('![local](pic.png)\n', '![](pic.png)\n')).toBeNull()
+  expect(buildBaseline('![a](x.png)\n', '![](y.png)\n')).toBeNull()
+})
+test('full reserialize keeps image alt and title', () => {
+  // prepareSave level 3 rewrites every block from the serialized form; with
+  // the plain `image` node that form still carries alt and title
+  const base = buildBaseline('![标志](./a.png "标题")\n\npara\n', '![标志](./a.png "标题")\n\npara\n')!
+  const cur = '![标志](./a.png "标题")\n\npara edited\n'
+  const out = mergeForSave(base, cur, '\n', { forceUnmatched: new Set([0, 1]) })
+  expect(out).toContain('![标志](./a.png "标题")')
+})

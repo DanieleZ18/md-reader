@@ -1,0 +1,105 @@
+// Link and image URL classification for the editor. Pure helpers — the
+// Tauri-facing parts (convertFileSrc, open_external invoke) stay at the
+// call site so this stays unit-testable.
+import { dirName } from './paths'
+
+const HTTP_RE = /^https?:\/\//i
+const MD_RE = /\.(md|markdown)$/i
+
+const decode = (s: string): string => {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return s
+  }
+}
+
+const stripFragment = (s: string): string => {
+  const i = s.indexOf('#')
+  return i >= 0 ? s.slice(0, i) : s
+}
+
+export const isAbsPath = (p: string): boolean =>
+  /^[a-zA-Z]:[\\/]/.test(p) || /^[\\/]{2}/.test(p)
+
+/** joins `rel` onto the directory of `docPath`; handles ., .., %20, #frag */
+export function resolveDocPath(
+  docPath: string | null | undefined,
+  rel: string,
+): string | null {
+  const bare = decode(stripFragment(rel))
+  if (bare === '') return null
+  // drive-letter and UNC paths before the scheme check: C:/x also matches ://
+  if (isAbsPath(bare)) {
+    return bare.replace(/\//g, '\\')
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(bare)) return null
+  if (!docPath) return null
+  const dir = dirName(docPath).replace(/\\/g, '/')
+  const parts = dir.split('/').filter((s) => s !== '')
+  for (const seg of bare.split('/')) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') {
+      if (parts.length <= 1) return null
+      parts.pop()
+    } else {
+      parts.push(seg)
+    }
+  }
+  return parts.join('\\')
+}
+
+export type LinkTarget =
+  | { kind: 'http'; url: string }
+  | { kind: 'local'; path: string }
+  | { kind: 'ignore' }
+
+/** classifies a markdown link href: http(s) → system browser, local .md → open in-app */
+export function classifyLink(
+  docPath: string | null | undefined,
+  href: string,
+): LinkTarget {
+  if (HTTP_RE.test(href)) return { kind: 'http', url: href }
+  const bare = decode(stripFragment(href))
+  if (!MD_RE.test(bare)) return { kind: 'ignore' }
+  const p = resolveDocPath(docPath, bare)
+  return p !== null ? { kind: 'local', path: p } : { kind: 'ignore' }
+}
+
+export type ImageTarget =
+  | { kind: 'remote' }
+  | { kind: 'local'; path: string }
+  | { kind: 'pass' }
+
+export function classifyImage(
+  docPath: string | null | undefined,
+  src: string,
+): ImageTarget {
+  if (HTTP_RE.test(src) || src.startsWith('//')) return { kind: 'remote' }
+  // scheme check after isAbsPath: D:/x.webp is a drive path, not a scheme
+  if (!isAbsPath(src) && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(src)) {
+    return { kind: 'pass' } // data:, asset:
+  }
+  const p = resolveDocPath(docPath, src)
+  return p !== null ? { kind: 'local', path: p } : { kind: 'pass' }
+}
+
+const xmlEscape = (s: string): string =>
+  s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+
+/** inline SVG placeholder for remote images (the app never goes online) */
+export function remoteImagePlaceholder(url: string): string {
+  const short = url.length > 64 ? `${url.slice(0, 61)}…` : url
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="72">` +
+    `<rect width="100%" height="100%" fill="#ececec"/>` +
+    `<text x="16" y="30" font-family="sans-serif" font-size="14" fill="#777">` +
+    `网络图片未加载</text>` +
+    `<text x="16" y="52" font-family="sans-serif" font-size="11" fill="#999">` +
+    `${xmlEscape(short)}</text></svg>`
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+}
