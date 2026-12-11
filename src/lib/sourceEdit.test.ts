@@ -10,6 +10,11 @@ test('crlf file: inserted line gets crlf', () => {
 test('mixed eol only edit span changes', () => {
   expect(spliceEdit('a\r\nb\nc\r\n', 'a\nb\nC\n', '\r\n')).toBe('a\r\nb\nC\r\n')
 })
+test('distant edits preserve intervening mixed endings even when lines move', () => {
+  const raw = 'first\r\nkeep\n\r\nmiddle\rlast\r\n'
+  const edited = 'F\nnew\nkeep\n\nmiddle\nL\n'
+  expect(spliceEdit(raw, edited, '\r\n')).toBe('F\r\nnew\r\nkeep\n\r\nmiddle\rL\r\n')
+})
 test('deletion', () => {
   expect(spliceEdit('a\r\nb\r\nc\r\n', 'a\nc\n', '\r\n')).toBe('a\r\nc\r\n')
 })
@@ -23,4 +28,8 @@ test('identical text returns raw', () => {
 })
 test('lone cr outside edit preserved', () => {
   expect(spliceEdit('a\rb\r\nc\r\n', 'a\nb\nd\n', '\r\n')).toBe('a\rb\r\nd\r\n')
+})
+test('an inserted blank line after a lone CR cannot collapse into one CRLF', () => {
+  const edited = 'a\n\nb\nc'
+  expect(spliceEdit('a\rb\nc', edited, '\n').replace(/\r\n?/g, '\n')).toBe(edited)
 })

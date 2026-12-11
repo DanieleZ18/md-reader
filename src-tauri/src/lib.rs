@@ -10,43 +10,83 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 struct WatchState(Mutex<Option<watch::FileWatcher>>);
 struct ThemesWatchState(Mutex<Option<themes::ThemeWatcher>>);
-struct StartupPaths(Mutex<Vec<String>>);
+/// Paths waiting for the frontend: the ones on the command line, then any
+/// forwarded by later launches. The frontend takes them when it is ready, so
+/// a launch that arrives while the first one is still booting is not lost.
+struct PendingPaths(Mutex<Vec<String>>);
 struct PerfStart(Instant);
 
+/// Runs disk work off the main thread. A command without `async` runs on the
+/// main thread and holds up the window and every other command for as long
+/// as the disk takes; walking a large folder takes seconds.
+async fn off_main<T, F>(work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
-fn read_file(path: String) -> Result<Response, String> {
-    files::read_file(Path::new(&path))
+async fn read_file(path: String) -> Result<Response, String> {
+    off_main(move || files::read_file_stamped(Path::new(&path)))
+        .await?
         .map(Response::new)
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn stat_file(path: String) -> Result<Option<files::FileStat>, String> {
-    files::stat_file(Path::new(&path)).map_err(|e| e.to_string())
+async fn stat_file(path: String) -> Result<Option<files::FileStat>, String> {
+    off_main(move || files::stat_file(Path::new(&path)))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+/// `x-mdr-expect: <mtime ms>:<size>` — the version of the file the caller has.
+fn parse_expect(header: &str) -> Result<files::FileStat, String> {
+    let bad = || format!("bad x-mdr-expect header: {header}");
+    let (mtime, size) = header.split_once(':').ok_or_else(bad)?;
+    let mtime_ms: f64 = mtime.parse().map_err(|_| bad())?;
+    let size: u64 = size.parse().map_err(|_| bad())?;
+    if !mtime_ms.is_finite() {
+        return Err(bad());
+    }
+    Ok(files::FileStat { mtime_ms, size })
 }
 
 #[tauri::command]
-fn write_file_atomic(request: Request) -> Result<files::FileStat, String> {
+async fn write_file_atomic(request: Request<'_>) -> Result<files::WriteOutcome, String> {
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err("expected a raw request body".to_string());
     };
-    let path = request
-        .headers()
-        .get("x-mdr-path")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| "missing x-mdr-path header".to_string())?;
+    let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok());
+    let path = header("x-mdr-path").ok_or_else(|| "missing x-mdr-path header".to_string())?;
     let path = percent_decode(path).map_err(|e| format!("bad x-mdr-path header: {e}"))?;
-    files::write_file_atomic(Path::new(&path), bytes).map_err(|e| e.to_string())
+    let bytes = bytes.clone();
+    let expected = header("x-mdr-expect");
+    if expected == Some("missing") {
+        return off_main(move || files::create_file_atomic(Path::new(&path), &bytes))
+            .await?
+            .map_err(|e| e.to_string());
+    }
+    let expect = expected.map(parse_expect).transpose()?;
+    off_main(move || files::write_file_atomic(Path::new(&path), &bytes, expect))
+        .await?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn list_markdown_dir(path: String) -> Result<Vec<files::DirEntry>, String> {
-    files::list_markdown_dir(Path::new(&path)).map_err(|e| e.to_string())
+async fn list_markdown_dir(path: String) -> Result<Vec<files::DirEntry>, String> {
+    off_main(move || files::list_markdown_dir(Path::new(&path)))
+        .await?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn path_kind(path: String) -> Option<String> {
-    files::path_kind(Path::new(&path)).map(|s| s.to_string())
+async fn path_kind(path: String) -> Result<Option<String>, String> {
+    off_main(move || files::path_kind(Path::new(&path)).map(|s| s.to_string())).await
 }
 
 #[tauri::command]
@@ -59,14 +99,19 @@ fn open_external(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn list_markdown_tree(
+async fn list_markdown_tree(
     path: String,
     max_files: usize,
     max_depth: usize,
-) -> Vec<files::TreeFile> {
-    files::list_markdown_tree(Path::new(&path), max_files, max_depth)
+    max_dirs: usize,
+) -> Result<Vec<files::TreeFile>, String> {
+    off_main(move || files::list_markdown_tree(Path::new(&path), max_files, max_depth, max_dirs))
+        .await
 }
 
+// watch_file and unwatch_file stay on the main thread on purpose: they are
+// quick, and running in arrival order is what makes "close, then reopen the
+// same file" end with the file watched.
 #[tauri::command]
 fn watch_file(app: AppHandle, state: State<'_, WatchState>, path: String) -> Result<(), String> {
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
@@ -104,18 +149,21 @@ fn unwatch_file(state: State<'_, WatchState>, path: String) -> Result<(), String
 }
 
 #[tauri::command]
-fn list_themes(app: AppHandle) -> Result<Vec<themes::ThemeFile>, String> {
-    themes::list(&themes::themes_dir(&app))
+async fn list_themes(app: AppHandle) -> Result<Vec<themes::ThemeFile>, String> {
+    let dir = themes::themes_dir(&app);
+    off_main(move || themes::list(&dir)).await?
 }
 
 #[tauri::command]
-fn read_theme(app: AppHandle, file: String) -> Result<themes::ThemeFile, String> {
-    themes::read_one(&themes::themes_dir(&app), &file)
+async fn read_theme(app: AppHandle, file: String) -> Result<themes::ThemeFile, String> {
+    let dir = themes::themes_dir(&app);
+    off_main(move || themes::read_one(&dir, &file)).await?
 }
 
 #[tauri::command]
-fn write_theme(app: AppHandle, name: String, css: String) -> Result<String, String> {
-    themes::write_new(&themes::themes_dir(&app), &name, &css)
+async fn write_theme(app: AppHandle, name: String, css: String) -> Result<String, String> {
+    let dir = themes::themes_dir(&app);
+    off_main(move || themes::write_new(&dir, &name, &css)).await?
 }
 
 #[tauri::command]
@@ -147,7 +195,7 @@ fn watch_themes(app: AppHandle, state: State<'_, ThemesWatchState>) -> Result<()
 }
 
 #[tauri::command]
-fn take_startup_paths(state: State<'_, StartupPaths>) -> Vec<String> {
+fn take_startup_paths(state: State<'_, PendingPaths>) -> Vec<String> {
     state
         .0
         .lock()
@@ -378,6 +426,60 @@ fn window_user_invisible(win: &tauri::WebviewWindow) -> bool {
     }
 }
 
+/// True from window creation until the frontend (or the safety net) has
+/// shown the window to the user.
+fn awaiting_first_reveal(win: &tauri::WebviewWindow) -> bool {
+    #[cfg(windows)]
+    {
+        window_user_invisible(win)
+    }
+    #[cfg(not(windows))]
+    {
+        matches!(win.is_visible(), Ok(false))
+    }
+}
+
+/// The main webview may only ever show the app's own page: the bundled one,
+/// or the dev server's while developing. The match is exact — no port, no
+/// credentials, no query, no fragment. Tauri decides "local page, may call
+/// commands" by scheme and host alone, so `http://tauri.localhost:8080/`,
+/// a server on this machine, would otherwise load here with the file
+/// commands at its disposal.
+fn navigation_allowed(url: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    let bundled = url.port().is_none()
+        && match url.scheme() {
+            "tauri" => url.host_str() == Some("localhost"),
+            "http" | "https" => url.host_str() == Some("tauri.localhost"),
+            _ => false,
+        };
+    let dev = dev_url.is_some_and(|d| d.origin() == url.origin());
+    (bundled || dev) && matches!(url.path(), "/" | "/index.html")
+}
+
+/// Cancels every navigation away from the app page — a link followed inside
+/// a document, a redirect — whatever the page itself did or did not prevent.
+/// The page would otherwise be replaced, and unsaved edits with it.
+fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("navigation-guard")
+        .on_navigation(|webview, url| {
+            let config = webview.app_handle().config();
+            let dev_url = if tauri::is_dev() {
+                config.build.dev_url.as_ref()
+            } else {
+                None
+            };
+            navigation_allowed(url, dev_url)
+        })
+        .build()
+}
+
 // MDR_NO_FOCUS=1 makes every reveal path show the window without activating
 // it, so automated runs (screenshots, startup-frame captures) can never steal
 // the user's foreground window.
@@ -445,13 +547,25 @@ pub fn run(start: Instant) {
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             let paths = markdown_arg_paths(argv.into_iter().skip(1), Path::new(&cwd));
             if !paths.is_empty() {
-                let _ = app.emit("open-paths", paths);
+                // queue first, then notify: the event carries nothing, so a
+                // frontend that is not listening yet loses nothing
+                if let Some(pending) = app.try_state::<PendingPaths>() {
+                    if let Ok(mut queue) = pending.0.lock() {
+                        queue.extend(paths);
+                    }
+                }
+                let _ = app.emit("open-paths", ());
             }
-            reveal_main(app);
+            // A window that is still booting shows itself once its first
+            // frame is painted; bringing it forward now would flash it empty.
             if let Some(win) = app.get_webview_window("main") {
-                let _ = win.unminimize();
+                if !awaiting_first_reveal(&win) {
+                    reveal_main(app);
+                    let _ = win.unminimize();
+                }
             }
         }))
+        .plugin(navigation_guard())
         // The window starts hidden (tauri.conf.json `visible: false`) and the
         // frontend shows it once the first content frame is committed. VISIBLE
         // is dropped from the saved flags so restore_state never calls `show`
@@ -484,7 +598,7 @@ pub fn run(start: Instant) {
         })
         .plugin(tauri_plugin_dialog::init())
         .manage(PerfStart(start))
-        .manage(StartupPaths(Mutex::new(startup)))
+        .manage(PendingPaths(Mutex::new(startup)))
         .manage(WatchState(Mutex::new(None)))
         .manage(ThemesWatchState(Mutex::new(None)))
         .setup(move |app| {
@@ -534,17 +648,9 @@ pub fn run(start: Instant) {
             let app = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(3));
-                #[cfg(windows)]
                 if let Some(win) = app.get_webview_window("main") {
-                    if window_user_invisible(&win) {
+                    if awaiting_first_reveal(&win) {
                         reveal_main(&app);
-                    }
-                }
-                #[cfg(not(windows))]
-                if let Some(win) = app.get_webview_window("main") {
-                    if matches!(win.is_visible(), Ok(false)) {
-                        let _ = win.show();
-                        let _ = win.set_focus();
                     }
                 }
             });
@@ -576,4 +682,72 @@ pub fn run(start: Instant) {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(s: &str) -> tauri::Url {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn only_the_app_page_may_load() {
+        for ok in [
+            "http://tauri.localhost/",
+            "https://tauri.localhost/",
+            "http://tauri.localhost/index.html",
+            "tauri://localhost/",
+        ] {
+            assert!(navigation_allowed(&url(ok), None), "{ok}");
+        }
+        for bad in [
+            "https://example.com/",
+            "http://tauri.localhost/other.md",
+            "http://tauri.localhost.example.com/",
+            "http://x.tauri.localhost/",
+            "http://localhost:5173/",
+            "file:///C:/x.html",
+            "about:blank",
+            // Tauri treats any port on tauri.localhost as the app itself and
+            // would give such a page the file commands: only the bundled
+            // page, on its own port, may load
+            "http://tauri.localhost:8080/",
+            "https://tauri.localhost:8443/index.html",
+            "tauri://localhost:1234/",
+            "http://user@tauri.localhost/",
+            "http://user:pw@tauri.localhost/",
+            "http://tauri.localhost/?x=1",
+            "http://tauri.localhost/#frag",
+        ] {
+            assert!(!navigation_allowed(&url(bad), None), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_dev_server_page_may_load_when_developing() {
+        let dev = url("http://localhost:5173/");
+        assert!(navigation_allowed(&url("http://localhost:5173/"), Some(&dev)));
+        assert!(!navigation_allowed(&url("http://localhost:5173/other.md"), Some(&dev)));
+        assert!(!navigation_allowed(&url("http://localhost:9999/"), Some(&dev)));
+        assert!(!navigation_allowed(&url("https://example.com/"), Some(&dev)));
+        assert!(!navigation_allowed(&url("http://localhost:5173/?x=1"), Some(&dev)));
+        assert!(!navigation_allowed(&url("http://user@localhost:5173/"), Some(&dev)));
+    }
+
+    #[test]
+    fn expected_stamp_header_is_parsed_or_refused() {
+        assert_eq!(
+            parse_expect("1764892800123.5:42"),
+            Ok(files::FileStat {
+                mtime_ms: 1764892800123.5,
+                size: 42
+            })
+        );
+        // a header that cannot be read must not turn into "write regardless"
+        for bad in ["", "garbage", "1:", ":2", "a:b", "1:2:3", "NaN:1"] {
+            assert!(parse_expect(bad).is_err(), "{bad}");
+        }
+    }
 }

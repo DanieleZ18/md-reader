@@ -17,11 +17,17 @@ export interface UiState {
   findOpen: boolean
 }
 
+// Where the collapsed state is kept. The user's own key is read right away
+// so the first frame is already right; a named session (MDR_SESSION_KEY)
+// switches to its own key once the name is known, see bindSidebarStorage.
+const SIDEBAR_KEY = 'mdr.sidebarCollapsed'
+let sidebarKey: string | null = SIDEBAR_KEY
+
 let state: UiState = {
   headings: [],
   message: '',
   sidebarView: 'files',
-  sidebarCollapsed: localStorage.getItem('mdr.sidebarCollapsed') === '1',
+  sidebarCollapsed: localStorage.getItem(SIDEBAR_KEY) === '1',
   store: null,
   workspace: null,
   quickOpen: false,
@@ -67,7 +73,19 @@ export const ui = {
 export function toggleSidebar() {
   const next = !state.sidebarCollapsed
   ui.set({ sidebarCollapsed: next })
-  localStorage.setItem('mdr.sidebarCollapsed', next ? '1' : '0')
+  if (sidebarKey !== null) localStorage.setItem(sidebarKey, next ? '1' : '0')
+}
+
+/**
+ * Picks the storage key for the session: none keeps the user's own key, a
+ * name uses `mdr.sidebarCollapsed.<name>`, "off" reads and writes nothing.
+ * Automated runs name their session, so they never touch the user's state.
+ */
+export function bindSidebarStorage(sessionKey: string | null | undefined) {
+  sidebarKey = !sessionKey ? SIDEBAR_KEY : sessionKey === 'off' ? null : `${SIDEBAR_KEY}.${sessionKey}`
+  ui.set({
+    sidebarCollapsed: sidebarKey !== null && localStorage.getItem(sidebarKey) === '1',
+  })
 }
 
 export function showFilesSidebar() {

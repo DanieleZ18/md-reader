@@ -336,7 +336,6 @@ describe.skipIf(!import.meta.env.VITE_SHOTS)('screenshots', () => {
 
     // ---- find bar over a document ----
     const { toggleFind } = await import('../src/state/ui')
-    const { classifyImage, remoteImagePlaceholder } = await import('../src/lib/mediaUrl')
     files.put(
       'D:\\test\\finddoc.md',
       '查找示例\n\napple、APPLE、apples。\n\n代码块里也有 apple：\n\n```\nconst apple = 1\n```\n',
@@ -364,12 +363,6 @@ describe.skipIf(!import.meta.env.VITE_SHOTS)('screenshots', () => {
     await sleep(150)
 
     // ---- local image (asset url) + remote image placeholder ----
-    editor.setResolver((docId, url) => {
-      const t = classifyImage(docId !== null ? store.get(docId)?.path : null, url)
-      if (t.kind === 'remote') return remoteImagePlaceholder(url)
-      if (t.kind === 'local') return `asset://localhost/${t.path}`
-      return url
-    })
     files.put(
       'D:\\test\\imgdoc.md',
       '# 图片\n\n本地图片走 asset 协议：\n\n![本地图片](photo.png)\n\n网络图片不加载，显示占位图：\n\n![网络图片](https://example.com/screenshot.png)\n',

@@ -11,13 +11,34 @@ import type { EditorView, NodeView } from 'prosemirror-view'
 import type { Node as PMNode } from 'prosemirror-model'
 import { headPrefix } from '../lib/headPrefix'
 import '@milkdown/crepe/theme/common/style.css'
+import { cursorLineDown, cursorLineUp } from '@codemirror/commands'
 import { syntaxHighlighting } from '@codemirror/language'
+import { Prec } from '@codemirror/state'
+import { EditorView as CodeMirrorView, keymap } from '@codemirror/view'
 import { classHighlighter } from '@lezer/highlight'
 import './editor.css'
 
 export const STAGED_THRESHOLD = 16_000
 export const STAGED_HEAD = 6_000
 export const MAX_SLOTS = 4
+
+// Milkdown exits the block on the first/last logical line. Move within that
+// line first if another wrapped row is still visible in the given direction.
+function moveWithinWrap(view: CodeMirrorView, down: boolean) {
+  const { selection, doc } = view.state
+  const cursor = selection.main
+  if (!cursor.empty || selection.ranges.length > 1) return false
+  const edge = down ? doc.length : 0
+  const line = doc.lineAt(cursor.head)
+  if ((down ? line.to : line.from) !== edge) return false
+  if (view.moveToLineBoundary(cursor, down, true).head === edge) return false
+  return down ? cursorLineDown(view) : cursorLineUp(view)
+}
+
+const wrappedArrows = Prec.high(keymap.of([
+  { key: 'ArrowUp', run: (view) => moveWithinWrap(view, false) },
+  { key: 'ArrowDown', run: (view) => moveWithinWrap(view, true) },
+]))
 
 export interface EditorHandle {
   open(id: string, markdown: string, opts?: { staged?: boolean }): void
@@ -86,6 +107,21 @@ export async function createEditor(
   let everOpened = false
   let urlResolver: (docId: string | null, url: string) => string = (_id, url) => url
   let linkHandler: ((docId: string | null, href: string) => void) | null = null
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined
+  let copied: Element | null = null
+
+  const showCopied = () => {
+    const button = document.activeElement
+    if (!button?.matches('.copy-button') || !root.contains(button)) return
+    clearTimeout(copiedTimer)
+    copied?.removeAttribute('data-copied')
+    copied = button
+    button.setAttribute('data-copied', '已复制')
+    copiedTimer = setTimeout(() => {
+      button.removeAttribute('data-copied')
+      copied = null
+    }, 1500)
+  }
 
   const makeSlot = async (): Promise<Slot> => {
     const slotRoot = document.createElement('div')
@@ -107,8 +143,16 @@ export async function createEditor(
         [Crepe.Feature.Placeholder]: false,
       },
       featureConfigs: {
+        [Crepe.Feature.BlockEdit]: {
+          blockHandle: { getOffset: () => 4 },
+        },
         [Crepe.Feature.CodeMirror]: {
           theme: [syntaxHighlighting(classHighlighter)],
+          extensions: [CodeMirrorView.lineWrapping, wrappedArrows],
+          copyText: '复制',
+          onCopy: showCopied,
+          searchPlaceholder: '搜索语言',
+          noResultText: '没有匹配的语言',
         },
       },
     })
@@ -186,15 +230,18 @@ export async function createEditor(
   cur = await makeSlot()
   slots.push(cur)
 
-  // Ctrl+click opens links via the injected handler; holding Ctrl turns link
-  // hover into a pointer. Capture phase wins over ProseMirror's own click
-  // handling (which would otherwise just move the caret).
+  // A link click must never navigate the webview: while a document is not
+  // editable (staged head, baseline pending) the browser would follow the
+  // href and replace the whole app. Every click is cancelled; the caret is
+  // placed on mousedown, so editing is unaffected. Ctrl+click opens links via
+  // the injected handler; holding Ctrl turns link hover into a pointer.
+  // Capture phase wins over ProseMirror's own click handling.
   const onLinkClick = (e: MouseEvent) => {
-    if (!e.ctrlKey && !e.metaKey) return
     const a = (e.target as HTMLElement | null)?.closest?.('a[href]')
     const href = a?.getAttribute('href')
     if (!a || !href) return
     e.preventDefault()
+    if (!e.ctrlKey && !e.metaKey) return
     e.stopPropagation()
     linkHandler?.(cur.mountedId, href)
   }
@@ -551,6 +598,7 @@ export async function createEditor(
 
     destroy() {
       destroyed = true
+      clearTimeout(copiedTimer)
       root.removeEventListener('click', onLinkClick, true)
       window.removeEventListener('keydown', syncCtrl)
       window.removeEventListener('keyup', syncCtrl)

@@ -117,6 +117,12 @@ body {
   }
 }
 
+/* until the window is shown: restored state appears in place, not animated */
+.mdr-booting .mdr-sidebar,
+.mdr-booting .mdr-sidebar-inner {
+  transition: none;
+}
+
 .mdr-sidebar-drag {
   height: 40px;
   flex: none;
@@ -753,29 +759,64 @@ body {
 
 /* ---------- code blocks ---------- */
 
-.milkdown .editor.ProseMirror .milkdown-code-block,
-.milkdown .milkdown-code-block {
+.milkdown .editor.ProseMirror .milkdown-code-block {
+  --mdr-code-bar-height: 38px;
+  --mdr-code-inset: 16px;
   position: relative;
+  min-width: 0;
   background: var(--mdr-code-bg);
-  border: none;
+  border: 1px solid color-mix(in srgb, var(--mdr-border) 70%, transparent);
   border-radius: var(--mdr-radius);
-  padding: 14px 16px;
+  padding: 0;
   /* p has a 14px bottom margin and margins do not collapse across
      content-visibility, so 2+14 gives a 16px gap on both sides */
   margin: 2px 0 16px;
 }
 
-.milkdown .milkdown-code-block .cm-editor {
-  background: transparent;
+/* Off-screen blocks temporarily render a pre instead of CodeMirror. Reserve
+   the same header and use the same text metrics so switching doesn't jump. */
+.milkdown .editor.ProseMirror .milkdown-code-block .milkdown-code-block-placeholder,
+.milkdown .editor.ProseMirror .milkdown-code-block .cm-editor {
   font-family: var(--mdr-font-mono);
-  font-size: 0.84375em; /* 13.5px */
-  line-height: 1.6;
+  font-size: 0.875em;
+  line-height: 1.7;
+  color: var(--mdr-code-text);
+  background: transparent;
+  tab-size: 4;
 }
 
-.milkdown .milkdown-code-block .cm-scroller {
-  font-family: var(--mdr-font-mono);
-  font-size: 0.84375em; /* 13.5px */
-  line-height: 1.6;
+.milkdown .editor.ProseMirror .milkdown-code-block .milkdown-code-block-placeholder {
+  margin: 0;
+  padding: calc(var(--mdr-code-bar-height) + 12px) var(--mdr-code-inset) 14px;
+  white-space: break-spaces;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block-placeholder code,
+.milkdown .editor.ProseMirror .milkdown-code-block .cm-scroller {
+  font: inherit;
+}
+
+.milkdown .milkdown-code-block .codemirror-host {
+  padding: 8px var(--mdr-code-inset) 10px;
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .cm-line {
+  padding: 0;
+}
+
+.milkdown .milkdown-code-block .cm-content {
+  min-width: 0;
+  caret-color: var(--mdr-code-text);
+}
+
+.milkdown .milkdown-code-block .cm-cursor {
+  border-left-color: var(--mdr-code-text);
+}
+
+.milkdown .milkdown-code-block .cm-editor .cm-selectionBackground {
+  background: var(--mdr-selection);
 }
 
 .milkdown .milkdown-code-block .cm-gutters {
@@ -787,20 +828,145 @@ body {
   background: transparent;
 }
 
-.milkdown .milkdown-code-block .tools {
-  position: absolute;
-  top: 8px;
-  right: 12px;
-  left: 16px;
-  font-size: 0.75em; /* 12px */
-  color: var(--mdr-muted);
-  opacity: 0;
-  transition: opacity 0.15s ease;
+.milkdown .editor.ProseMirror .milkdown-code-block .tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--mdr-code-bar-height);
+  gap: 8px;
+  padding: 0 calc(var(--mdr-code-inset) - 8px);
+  background: color-mix(in srgb, var(--mdr-doc-bg) 28%, transparent);
+  border-bottom: 1px solid var(--mdr-border);
+  border-radius: var(--mdr-radius) var(--mdr-radius) 0 0;
+  user-select: none;
 }
 
-.milkdown .milkdown-code-block:hover .tools,
-.milkdown .milkdown-code-block .tools:focus-within {
+.milkdown .editor.ProseMirror .milkdown-code-block .tools :is(.language-button, .copy-button) {
+  height: 26px;
+  gap: 6px;
+  padding: 0 8px;
+  margin: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: color-mix(in srgb, var(--mdr-muted) 80%, var(--mdr-code-text));
+  font: 500 12px/1 var(--mdr-font-ui);
+  white-space: nowrap;
   opacity: 1;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .tools .language-button {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .tools .language-button .expand-icon {
+  width: 14px;
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .tools .language-button .expand-icon svg {
+  color: currentColor;
+  stroke-width: 2;
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .tools .copy-button svg {
+  fill: currentColor;
+  width: 15px;
+  height: 15px;
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .tools button:is(:hover, :focus-visible, [data-expanded='true']) {
+  background: var(--mdr-hover);
+  color: var(--mdr-code-text);
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .tools button:focus-visible {
+  outline: 2px solid var(--mdr-accent);
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .tools button:active {
+  background: var(--mdr-active);
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .tools .copy-button[data-copied] {
+  color: var(--mdr-link);
+  font-size: 0;
+  gap: 0;
+}
+
+.milkdown .milkdown-code-block .copy-button[data-copied]::after {
+  content: attr(data-copied);
+  font-size: 12px;
+  margin-left: 5px;
+}
+
+/* Paint containment on the top-level block would clip the open language menu. */
+.milkdown .editor.ProseMirror > :has(.language-button[data-expanded='true']) {
+  content-visibility: visible;
+  position: relative;
+  z-index: 1;
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .language-picker {
+  padding-top: 6px;
+  max-width: calc(100% - 16px);
+  white-space: normal;
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .list-wrapper {
+  width: 230px;
+  max-width: 100%;
+  padding: 8px;
+  font-family: var(--mdr-font-ui);
+  border-radius: var(--mdr-radius);
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .search-box {
+  margin: 1px 1px 8px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  outline: 1px solid var(--mdr-border);
+  background: var(--mdr-code-bg);
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .search-box:focus-within {
+  outline-color: var(--mdr-accent);
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .search-input {
+  font: 13px/20px var(--mdr-font-ui);
+  caret-color: var(--mdr-text);
+  min-width: 0;
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .search-input::placeholder {
+  color: var(--mdr-muted);
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .language-list {
+  height: auto;
+  max-height: min(32vh, 252px);
+  padding: 0;
+  margin: 0;
+}
+
+.milkdown .editor.ProseMirror .milkdown-code-block .language-list-item {
+  padding: 5px 9px;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.milkdown .milkdown-code-block .language-list-item[aria-selected='true'] {
+  background: var(--mdr-active);
+  color: var(--mdr-link);
+}
+
+.milkdown .milkdown-code-block :is(.cm-scroller, .language-list, .milkdown-code-block-placeholder) {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--mdr-muted) 50%, transparent) transparent;
 }
 
 /* classHighlighter tok-* colors (Xcode-ish palettes via --mdr-syntax-*) */
@@ -858,18 +1024,13 @@ body {
   color: var(--mdr-syntax-type);
 }
 
-.milkdown .milkdown-code-block .language-button {
-  font-size: 0.75em; /* 12px */
-  color: var(--mdr-muted);
-}
-
 /* ---------- Crepe chrome ---------- */
 
 .milkdown .milkdown-toolbar,
 .milkdown .milkdown-slash-menu,
 .milkdown .milkdown-link-preview,
 .milkdown .milkdown-link-edit > .link-edit,
-.milkdown .milkdown-code-block .list-wrapper .language-list {
+.milkdown .milkdown-code-block .language-picker .list-wrapper {
   background: var(--mdr-doc-bg);
   border: 1px solid var(--mdr-border);
   border-radius: var(--mdr-radius);
@@ -883,6 +1044,26 @@ body {
 .milkdown .milkdown-slash-menu .menu-groups .menu-group li.active,
 .milkdown .milkdown-link-edit > .link-edit > .button:hover {
   background: var(--mdr-hover);
+}
+
+/* Both actions must fit inside the 56px document gutter even at minimum width. */
+.mdr-editor-slot .milkdown .milkdown-block-handle .operation-item {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.mdr-editor-slot .milkdown .milkdown-block-handle .operation-item svg {
+  width: 18px;
+  height: 18px;
+  fill: color-mix(in srgb, var(--mdr-muted) 70%, transparent);
+}
+
+.mdr-editor-slot .milkdown .milkdown-block-handle .operation-item:hover svg {
+  fill: var(--mdr-text);
 }
 
 .milkdown:has(.editor[contenteditable='false']) .milkdown-block-handle {

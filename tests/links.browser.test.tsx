@@ -1,9 +1,6 @@
 import { describe, expect, test } from 'vitest'
-import { invoke } from '@tauri-apps/api/core'
+import { userEvent } from 'vitest/browser'
 import { mountApp } from './mountApp'
-import { classifyImage, classifyLink, remoteImagePlaceholder } from '../src/lib/mediaUrl'
-import type { DocumentStore } from '../src/state/documents'
-import type { EditorHandle } from '../src/editor/createEditor'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 async function waitFor(cond: () => boolean, timeout = 10_000): Promise<void> {
@@ -14,24 +11,6 @@ async function waitFor(cond: () => boolean, timeout = 10_000): Promise<void> {
   }
 }
 
-// same wiring as main.tsx
-function wireLinks(store: DocumentStore, editor: EditorHandle) {
-  editor.setLinkHandler((docId, href) => {
-    const t = classifyLink(docId !== null ? store.get(docId)?.path : null, href)
-    if (t.kind === 'http') {
-      void invoke('open_external', { url: t.url }).catch(() => {})
-    } else if (t.kind === 'local') {
-      void store.open(t.path)
-    }
-  })
-  editor.setResolver((docId, url) => {
-    const t = classifyImage(docId !== null ? store.get(docId)?.path : null, url)
-    if (t.kind === 'remote') return remoteImagePlaceholder(url)
-    if (t.kind === 'local') return `asset://localhost/${t.path}`
-    return url
-  })
-}
-
 // mountApp appends a fresh root per test; take the LAST mounted app
 const visibleDoc = () => {
   const all = document.querySelectorAll('.mdr-editor-slot:not([hidden]) .ProseMirror')
@@ -40,12 +19,11 @@ const visibleDoc = () => {
 
 describe('links and images', () => {
   test('ctrl+click on a local md link opens the file; plain click does not', async () => {
-    const { editor, store, files } = await mountApp({
+    const { store, files, host } = await mountApp({
       markdown: 'see [other](other.md) now\n',
       name: 'doc.md',
     })
     files.put('D:\\test\\other.md', 'target\n')
-    wireLinks(store, editor)
     const a = visibleDoc().querySelector('a') as HTMLElement
     expect(a).not.toBeNull()
 
@@ -56,6 +34,49 @@ describe('links and images', () => {
 
     a.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
     await waitFor(() => store.snapshot().docs.some((d) => d.name === 'other.md'))
+    expect(host.opened).toEqual([])
+  })
+
+  test('ctrl+click on a web link hands it to the system browser, nothing opens in the app', async () => {
+    const { store, host } = await mountApp({
+      markdown: 'see [site](https://example.com/x) now\n',
+      name: 'doc.md',
+    })
+    const a = visibleDoc().querySelector('a') as HTMLElement
+    a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }))
+    expect(host.opened).toEqual(['https://example.com/x'])
+    expect(store.snapshot().docs.length).toBe(1)
+  })
+
+  test('a plain click never navigates the page, read-only or editable', async () => {
+    // the Navigation API reports what the browser is about to load; the
+    // listener cancels it so a failing run cannot take the test page away
+    const attempts: string[] = []
+    const onNavigate = (e: Event) => {
+      attempts.push((e as Event & { destination: { url: string } }).destination.url)
+      e.preventDefault()
+    }
+    const nav = (window as unknown as { navigation: EventTarget }).navigation
+    nav.addEventListener('navigate', onNavigate)
+    try {
+      for (const md of ['see [site](https://example.com/x)\n', 'see [rel](other.md)\n']) {
+        for (const readonly of [true, false]) {
+          const { editor, store } = await mountApp({ markdown: md, name: 'doc.md' })
+          await store.ready(store.snapshot().docs[0].id)
+          // read-only is the state of a staged head and of a doc whose
+          // baseline is still being built
+          editor.setReadonly(readonly)
+          await sleep(50)
+          const a = visibleDoc().querySelector('a') as HTMLElement
+          expect(a.isContentEditable).toBe(!readonly)
+          await userEvent.click(a)
+          await sleep(200)
+        }
+      }
+      expect(attempts).toEqual([])
+    } finally {
+      nav.removeEventListener('navigate', onNavigate)
+    }
   })
 
   test('local image renders via asset url, remote image becomes a placeholder', async () => {
@@ -65,9 +86,7 @@ describe('links and images', () => {
       // image-only paragraphs must stay in rich mode (baseline matches by URL)
       expect(m.store.snapshot().docs[0].mode).toBe('rich')
     }
-    // wire the resolver BEFORE the doc opens, like main.tsx does
-    const { editor, store, files } = await mountApp({})
-    wireLinks(store, editor)
+    const { store, files } = await mountApp({})
     files.put(
       'D:\\test\\doc.md',
       '![local](pic.png)\n\nmid ![inl](in.png) text\n\n![net](https://example.com/a.png)\n',

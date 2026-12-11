@@ -40,14 +40,34 @@ class FakeFiles implements FileApi {
     if (!f) throw new Error(`file not found: ${path}`)
     return { bytes: f.bytes, mtimeMs: f.mtimeMs, size: f.bytes.length }
   }
-  async writeFileAtomic(path: string, bytes: Uint8Array) {
+  private async hold() {
     if (this.holdWrites) {
       await new Promise<void>((r) => this.held.push(r))
     }
+  }
+  private writeNow(path: string, bytes: Uint8Array) {
     this.writes.push({ path, bytes })
     if (this.failWrites) throw new Error('io fail')
     this.files.set(path, { bytes, mtimeMs: ++this.clock })
     return { mtimeMs: this.clock, size: bytes.length }
+  }
+  async writeFileAtomic(path: string, bytes: Uint8Array) {
+    await this.hold()
+    return this.writeNow(path, bytes)
+  }
+  // like the real backend: the stamp is compared at the moment of writing
+  async writeFileIfUnchanged(
+    path: string,
+    bytes: Uint8Array,
+    expect: { mtimeMs: number; size: number } | null,
+  ) {
+    await this.hold()
+    const f = this.files.get(path)
+    if (!f && expect) return { conflict: 'removed' as const, current: null }
+    if (f && (!expect || f.mtimeMs !== expect.mtimeMs || f.bytes.length !== expect.size)) {
+      return { conflict: 'modified' as const, current: { mtimeMs: f.mtimeMs, size: f.bytes.length } }
+    }
+    return this.writeNow(path, bytes)
   }
   watched: string[] = []
   unwatched: string[] = []
@@ -239,7 +259,42 @@ describe('document store', () => {
     expect(store.get(doc.id)!.external).toBe('none')
   })
 
-  test('externally modified file refuses, keepMine forces next save', async () => {
+  test('a replacement arriving before the watcher notification survives recreation', async () => {
+    const { files, store } = setup()
+    const path = 'C:\\a.md'
+    files.put(path, 'original')
+    const { id } = asDoc(await store.open(path))
+    await store.ready(id)
+    files.remove(path)
+    files.fireChanged(path, 'removed')
+    files.put(path, 'replacement')
+    expect(await store.save(id)).toBe(false)
+    expect(store.get(id)?.external).toBe('modified')
+    expect(dec(files.files.get(path)!.bytes)).toBe('replacement')
+  })
+
+  test('keepMine accepts only the conflict version, even without another event', async () => {
+    const { files, store, editor } = setup()
+    const path = 'C:\\a.md'
+    files.put(path, 'original')
+    const { id } = asDoc(await store.open(path))
+    await store.ready(id)
+    editor.edit(id, 'mine\n')
+    store.noteEdit(id)
+    files.put(path, 'external v1')
+    files.fireChanged(path, 'modified')
+    await tick()
+    expect(store.get(id)?.external).toBe('modified')
+    files.put(path, 'external v2')
+    store.keepMine(id)
+    expect(await store.save(id)).toBe(false)
+    expect(dec(files.files.get(path)!.bytes)).toBe('external v2')
+    expect(store.get(id)?.external).toBe('modified')
+    store.keepMine(id)
+    expect(await store.save(id)).toBe(true)
+  })
+
+  test('externally modified file refuses, keepMine accepts that version', async () => {
     const { files, editor, store } = setup()
     files.put('C:\\a.md', 'alpha\n')
     const doc = asDoc(await store.open('C:\\a.md'))
@@ -255,6 +310,37 @@ describe('document store', () => {
     expect(store.get(doc.id)!.external).toBe('none')
     expect(await store.save(doc.id)).toBe(true)
     expect(dec(files.writes[0].bytes)).toBe('mine\n')
+  })
+
+  test('a change on disk while the save is being prepared is not overwritten', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    const sm: SourceMapService = {
+      buildBaseline: localSourceMap.buildBaseline,
+      prepareSave: async (...a) => {
+        await gate
+        return localSourceMap.prepareSave(...a)
+      },
+    }
+    const { files, editor, store } = setup(sm)
+    files.put('C:\\a.md', 'alpha\n')
+    const doc = asDoc(await store.open('C:\\a.md'))
+    await store.ready(doc.id)
+    await settle()
+    editor.edit(doc.id, 'mine\n')
+    store.noteEdit(doc.id)
+    const saving = store.save(doc.id)
+    await settle()
+    // the save is now merging in the background; another program writes
+    files.mutate('C:\\a.md', 'theirs\n')
+    release()
+    expect(await saving).toBe(false)
+    expect(store.get(doc.id)!.external).toBe('modified')
+    expect(dec(files.files.get('C:\\a.md')!.bytes)).toBe('theirs\n')
+    expect(files.writes.length).toBe(0)
+    expect(store.get(doc.id)!.dirty).toBe(true)
   })
 
   test('typing during in-flight save keeps dirty', async () => {
@@ -306,6 +392,17 @@ describe('document store', () => {
     await settle()
     expect(await store.saveAs(b.id, 'C:\\a.md')).toBe(false)
     expect(store.get(b.id)!.error).toBe('这个文件已经打开了')
+  })
+
+  test('appending the first body to a YAML-only file separates the closing delimiter', async () => {
+    const { files, editor, store } = setup()
+    files.put('C:\\fm.md', '---\r\nname: x\r\n...')
+    const { id } = asDoc(await store.open('C:\\fm.md'))
+    await store.ready(id)
+    editor.edit(id, 'body\n')
+    store.noteEdit(id)
+    expect(await store.save(id)).toBe(true)
+    expect(dec(files.writes[0].bytes)).toBe('---\r\nname: x\r\n...\r\nbody\r\n')
   })
 
   test('front matter: edit dirties, save keeps crlf + delimiters, body untouched', async () => {
@@ -422,7 +519,7 @@ describe('document store', () => {
     expect(store.get(doc.id)!.dirty).toBe(true)
   })
 
-  test('keepMine survives a failed write: next save still skips the check', async () => {
+  test('keepMine survives a failed write while the disk version stays the same', async () => {
     const { files, editor, store } = setup()
     files.put('C:\\a.md', 'alpha\n')
     const doc = asDoc(await store.open('C:\\a.md'))
@@ -431,6 +528,7 @@ describe('document store', () => {
     editor.edit(doc.id, 'mine\n')
     store.noteEdit(doc.id)
     files.mutate('C:\\a.md', 'theirs\n')
+    expect(await store.save(doc.id)).toBe(false)
     store.keepMine(doc.id)
     files.failWrites = true
     expect(await store.save(doc.id)).toBe(false)
@@ -606,6 +704,45 @@ describe('document store', () => {
     await settle()
     expect(store.get(a.id)!.mode).toBe('rich')
     expect(store.get(a.id)!.dirty).toBe(false)
+  })
+
+  test('an edit made during an automatic reload survives the read', async () => {
+    const { files, editor, store } = setup()
+    const path = 'C:\\a.md'
+    files.put(path, 'old\n')
+    const { id } = asDoc(await store.open(path))
+    await store.ready(id)
+    const read = files.readFile.bind(files)
+    let release!: () => void
+    files.readFile = async (p) => {
+      const result = await read(p)
+      await new Promise<void>((resolve) => { release = resolve })
+      return result
+    }
+    files.put(path, 'external\n')
+    files.fireChanged(path, 'modified')
+    await tick()
+    editor.edit(id, 'mine\n')
+    store.noteEdit(id)
+    release()
+    await tick()
+    expect(store.get(id)).toMatchObject({ dirty: true, external: 'modified' })
+    expect(editor.bodies.get(id)).toBe('mine\n')
+  })
+
+  test('oversized external files are not read on automatic or manual reload', async () => {
+    const { files, editor, store } = setup()
+    const path = 'C:\\a.md'
+    files.put(path, 'old\n')
+    const { id } = asDoc(await store.open(path))
+    await store.ready(id)
+    files.files.set(path, { bytes: new Uint8Array(5 * 1024 * 1024 + 1), mtimeMs: 2 })
+    files.fireChanged(path, 'modified')
+    await tick()
+    expect(store.get(id)?.error).toContain('5MB')
+    await store.reloadFromDisk(id)
+    expect(files.reads).toBe(1)
+    expect(editor.bodies.get(id)).toBe('old\n')
   })
 
   test('clean current doc auto-reloads on external modify, no banner', async () => {

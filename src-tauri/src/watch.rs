@@ -22,6 +22,9 @@ struct WatchedFile {
 struct Watched {
     /// norm(canonical path) -> entry
     files: HashMap<String, WatchedFile>,
+    /// norm(path as passed to `watch`) -> its key in `files`. A deleted file
+    /// can no longer be canonicalized, so `unwatch` looks the key up here.
+    by_given: HashMap<String, String>,
     /// parent dir -> number of watched files inside
     dirs: HashMap<PathBuf, usize>,
 }
@@ -43,6 +46,7 @@ impl FileWatcher {
     {
         let watched = Arc::new(Mutex::new(Watched {
             files: HashMap::new(),
+            by_given: HashMap::new(),
             dirs: HashMap::new(),
         }));
         let w = watched.clone();
@@ -88,6 +92,7 @@ impl FileWatcher {
         };
         let mut w = self.watched.lock().unwrap();
         let key = norm(&canonical);
+        w.by_given.insert(norm(path), key.clone());
         if w.files.contains_key(&key) {
             return Ok(());
         }
@@ -107,15 +112,14 @@ impl FileWatcher {
     }
 
     pub fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
-        let canonical = path
-            .canonicalize()
-            .unwrap_or_else(|_| path.to_path_buf());
         let mut w = self.watched.lock().unwrap();
-        let key = norm(&canonical);
-        if w.files.remove(&key).is_none() {
+        let key = w.by_given.remove(&norm(path)).unwrap_or_else(|| {
+            norm(&path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
+        });
+        let Some(entry) = w.files.remove(&key) else {
             return Ok(());
-        }
-        if let Some(parent) = canonical.parent().map(|p| p.to_path_buf()) {
+        };
+        if let Some(parent) = entry.canonical.parent().map(|p| p.to_path_buf()) {
             if let Some(count) = w.dirs.get_mut(&parent) {
                 *count -= 1;
                 if *count == 0 {
@@ -142,6 +146,23 @@ fn norm(path: &Path) -> String {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn unwatch_after_the_file_is_gone_still_forgets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("gone.md");
+        std::fs::write(&file, "x").unwrap();
+        let mut watcher = FileWatcher::new(|_, _| {}).unwrap();
+        watcher.watch(&file).unwrap();
+
+        // the document is closed after its file was deleted
+        std::fs::remove_file(&file).unwrap();
+        watcher.unwatch(&file).unwrap();
+
+        let w = watcher.watched.lock().unwrap();
+        assert!(w.files.is_empty(), "file entry left behind");
+        assert!(w.dirs.is_empty(), "directory watch left behind");
+    }
 
     #[test]
     fn replace_via_rename_reports_modified_then_removed() {

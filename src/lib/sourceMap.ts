@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import { toString as mdastToString } from 'mdast-util-to-string'
 import type { Node } from 'mdast'
 import type { Eol } from './markdownFile'
+import { matchBlocks } from './blockMatch'
 
 export interface SourceBlocks {
   leading: string
@@ -144,30 +145,10 @@ function mergeInternal(
   const norm = baseline.normalized
 
   const n = current.length
-  const m = norm.length
-  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0))
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      dp[i][j] =
-        current[i].text === norm[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
-    }
-  }
-  const match: (number | null)[] = new Array<number | null>(n).fill(null)
-  {
-    let i = 0
-    let j = 0
-    while (i < n && j < m) {
-      if (current[i].text === norm[j]) {
-        match[i] = j
-        i++
-        j++
-      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-        i++
-      } else {
-        j++
-      }
-    }
-  }
+  const match = matchBlocks(
+    current.map((b) => b.text),
+    norm,
+  )
 
   const toEol = (s: string) => s.replace(/\r\n|\r|\n/g, eol)
 

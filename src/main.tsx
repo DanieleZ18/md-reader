@@ -7,30 +7,16 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import '@fontsource-variable/inter'
 import { AppShell } from './ui/AppShell'
 import { tauriFiles } from './platform/files'
-import {
-  showFilesSidebar,
-  toggleFind,
-  toggleQuickOpen,
-  toggleSettings,
-  toggleSidebar,
-  ui,
-} from './state/ui'
+import { bindSidebarStorage, ui } from './state/ui'
 import { applyTheme, initThemes } from './state/themes'
 import { tauriThemes } from './platform/themes'
-import { createDocumentStore, type DocumentStore } from './state/documents'
-import { createWorkspace, localStorageSession, nullSession } from './state/workspace'
+import type { DocumentStore } from './state/documents'
+import { localStorageSession, nullSession, type Workspace } from './state/workspace'
 import { workerSourceMap } from './lib/sourceMapService'
 import type { EditorHandle } from './editor/createEditor'
-import { confirmDialog } from './ui/Dialog'
-import {
-  openFolderViaDialog,
-  openViaDialog,
-  reportOpenResult,
-  saveAllDocs,
-  saveCurrentDoc,
-} from './ui/actions'
+import { askBeforeClose, openDropped, unsavedDocs, wireApp, type AppHost } from './app/wire'
+import { reportOpenResult } from './ui/actions'
 import { diffBlocksSelftest, insertMarkerSelftest } from './selftest'
-import { classifyImage, classifyLink, remoteImagePlaceholder } from './lib/mediaUrl'
 import './ui/base.css'
 
 const cspViolations: { blockedURI: string; violatedDirective: string }[] = []
@@ -49,10 +35,6 @@ const nextFrame = () =>
   )
 
 const mark = (name: string) => invoke('perf_mark', { name }).catch(() => {})
-
-function showMessage(text: string) {
-  ui.set({ message: text })
-}
 
 function loadImg(src: string): Promise<string> {
   return new Promise((resolve) => {
@@ -181,12 +163,13 @@ async function runSelftest(
 
   let saveOk = false
   let saveDetail = 'skipped'
+  let copyPath: string | null = null
   try {
     const selftestPath = await invoke<string | null>('selftest_path')
     const srcPath = startupDoc?.path
     if (selftestPath && srcPath) {
       const dir = selftestPath.replace(/[\\/][^\\/]*$/, '')
-      const copyPath = `${dir}\\selftest-save.md`
+      copyPath = `${dir}\\selftest-save.md`
       const src = await tauriFiles.readFile(srcPath)
       await tauriFiles.writeFileAtomic(copyPath, src.bytes)
       const opened = await store.open(copyPath)
@@ -217,69 +200,108 @@ async function runSelftest(
   }
   results.push({ name: 'save-roundtrip', pass: saveOk, detail: saveDetail })
 
+  // a read carries the stamp of what was read; a write with a stale stamp is
+  // refused by the backend and leaves the file alone
+  let guardOk = false
+  let guardDetail = 'skipped'
+  try {
+    if (copyPath) {
+      const before = await tauriFiles.readFile(copyPath)
+      const stat = await tauriFiles.statFile(copyPath)
+      const stampOk =
+        stat !== null &&
+        before.mtimeMs === stat.mtimeMs &&
+        before.size === stat.size &&
+        before.bytes.length === stat.size
+      const noReplace = await tauriFiles.writeFileIfUnchanged(copyPath, before.bytes, null)
+      const protectedPath =
+        'conflict' in noReplace &&
+        noReplace.conflict === 'modified' &&
+        noReplace.current.mtimeMs === before.mtimeMs &&
+        noReplace.current.size === before.size
+      const stale = await tauriFiles.writeFileIfUnchanged(
+        copyPath,
+        new TextEncoder().encode('overwritten'),
+        { mtimeMs: before.mtimeMs - 1000, size: before.size },
+      )
+      const after = await tauriFiles.readFile(copyPath)
+      const refused =
+        'conflict' in stale &&
+        stale.conflict === 'modified' &&
+        after.bytes.length === before.bytes.length
+      const fresh = await tauriFiles.writeFileIfUnchanged(copyPath, before.bytes, {
+        mtimeMs: before.mtimeMs,
+        size: before.size,
+      })
+      const accepted = !('conflict' in fresh)
+      guardOk = stampOk && protectedPath && refused && accepted
+      guardDetail = `stampOk=${stampOk} protectedPath=${protectedPath} refused=${refused} accepted=${accepted}`
+    }
+  } catch (e) {
+    guardDetail = String(e instanceof Error ? e.message : e)
+  }
+  results.push({ name: 'guarded-write', pass: guardOk, detail: guardDetail })
+
+  // disk work must not hold up other commands: a quick stat answers while a
+  // long folder walk is still running
+  let walkDetail = 'skipped'
+  let walkOk = false
+  try {
+    if (copyPath) {
+      const t0 = performance.now()
+      let walkMs = -1
+      const walk = invoke('list_markdown_tree', {
+        path: 'C:\\Windows',
+        maxFiles: 5000,
+        maxDepth: 8,
+        maxDirs: 20000,
+      }).then(() => {
+        walkMs = performance.now() - t0
+      })
+      await tauriFiles.statFile(copyPath)
+      const statMs = performance.now() - t0
+      const walkRunning = walkMs < 0
+      await walk
+      walkOk = statMs < 200
+      walkDetail = `statMs=${statMs.toFixed(1)} walkMs=${walkMs.toFixed(1)} walkStillRunning=${walkRunning}`
+    }
+  } catch (e) {
+    walkDetail = String(e instanceof Error ? e.message : e)
+  }
+  results.push({ name: 'commands-not-blocked', pass: walkOk, detail: walkDetail })
+
   results.push({
     name: 'csp-violations',
     pass: true,
     detail: JSON.stringify(cspViolations),
   })
 
+  // Last, because a failure here takes the page (and this report) away: the
+  // host must cancel every navigation off the app page.
+  const here = location.href
+  location.href = 'https://mdr-selftest.invalid/'
+  await new Promise((r) => setTimeout(r, 400))
+  location.href = `${location.origin}/selftest-other-page.md`
+  await new Promise((r) => setTimeout(r, 400))
+  results.push({
+    name: 'navigation-blocked',
+    pass: location.href === here,
+    detail: location.href,
+  })
+
   await invoke('selftest_report', { json: JSON.stringify(results) })
 }
 
-function installKeys(store: DocumentStore) {
-  window.addEventListener(
-    'keydown',
-    (e) => {
-      const mod = e.ctrlKey || e.metaKey
-      if (e.repeat) return
-      if (e.code === 'F5' || (mod && e.code === 'KeyR')) {
-        e.preventDefault()
-        return
-      }
-      if (!mod || e.altKey) return
-      if (e.code === 'KeyP' && !e.shiftKey) {
-        e.preventDefault()
-        toggleQuickOpen()
-      } else if (e.code === 'KeyO' && e.shiftKey) {
-        e.preventDefault()
-        void openFolderViaDialog()
-      } else if (e.code === 'KeyO' && !e.shiftKey) {
-        e.preventDefault()
-        void openViaDialog()
-      } else if (e.code === 'KeyS') {
-        e.preventDefault()
-        void saveCurrentDoc()
-      } else if (e.code === 'KeyN' && !e.shiftKey) {
-        e.preventDefault()
-        store.newUntitled()
-      } else if (!e.shiftKey && e.code === 'Backslash') {
-        e.preventDefault()
-        toggleSidebar()
-      } else if (e.code === 'Comma') {
-        e.preventDefault()
-        toggleSettings()
-      } else if (e.code === 'KeyF') {
-        e.preventDefault()
-        toggleFind()
-      }
-    },
-    true,
-  )
+const tauriHost: AppHost = {
+  openExternal: (url) => void invoke('open_external', { url }).catch(() => {}),
+  assetUrl: convertFileSrc,
+  setTitle: (title) =>
+    void getCurrentWindow()
+      .setTitle(title)
+      .catch(() => {}),
 }
 
-function installContextMenu() {
-  window.addEventListener(
-    'contextmenu',
-    (e) => {
-      const t = e.target as HTMLElement | null
-      if (t?.closest('[contenteditable], textarea, input')) return
-      e.preventDefault()
-    },
-    true,
-  )
-}
-
-function installDragDrop(store: DocumentStore) {
+function installDragDrop(store: DocumentStore, workspace: Workspace) {
   void getCurrentWebview()
     .onDragDropEvent((e) => {
       const shell = document.querySelector('.mdr-shell')
@@ -290,57 +312,23 @@ function installDragDrop(store: DocumentStore) {
         shell?.classList.remove('mdr-dropping')
       }
       if (payload.type === 'drop') {
-        const paths = payload.paths ?? []
-        const docs = paths.filter((p) => /\.(md|markdown)$/i.test(p))
-        const others = paths.filter((p) => !/\.(md|markdown)$/i.test(p))
-        void (async () => {
-          let dir: string | null = null
-          for (const p of others) {
-            if ((await tauriFiles.pathKind(p).catch(() => null)) === 'dir') {
-              dir = p
-              break
-            }
-          }
-          if (docs.length === 0 && dir === null) {
-            showMessage('只能打开 .md、.markdown 文件或文件夹')
-            return
-          }
-          showMessage('')
-          docs.forEach((p) => void store.open(p).then(reportOpenResult))
-          if (dir !== null) {
-            void ui.get().workspace?.openFolder(dir)
-            showFilesSidebar()
-          }
-        })()
+        void openDropped(payload.paths ?? [], { files: tauriFiles, store, workspace })
       }
     })
     .catch(() => {})
 }
 
-function installCloseGuard(store: DocumentStore) {
+function installCloseGuard(store: DocumentStore, workspace: Workspace) {
   void getCurrentWindow()
     .onCloseRequested(async (e) => {
-      const persist = () => ui.get().workspace?.saveSessionNow()
-      const dirty = store.snapshot().docs.filter((d) => d.dirty)
-      if (dirty.length === 0) {
-        persist()
+      if (unsavedDocs(store).length === 0) {
+        workspace.saveSessionNow()
         return
       }
+      // must be called before the first await, or the window just closes
       e.preventDefault()
-      const choice = await confirmDialog({
-        title:
-          dirty.length === 1 ? `“${dirty[0].name}”还没保存` : `有 ${dirty.length} 个文件还没保存`,
-        text: '关闭前要保存吗？',
-        primary: '保存全部',
-        secondary: '不保存',
-      })
-      if (choice === 'primary') {
-        if (await saveAllDocs()) {
-          persist()
-          void getCurrentWindow().destroy()
-        }
-      } else if (choice === 'secondary') {
-        persist()
+      if (await askBeforeClose(store)) {
+        workspace.saveSessionNow()
         void getCurrentWindow().destroy()
       }
     })
@@ -355,8 +343,11 @@ async function boot() {
   let revealPromise: Promise<void> | null = null
   const reveal = () => {
     revealPromise ??= invoke('reveal_window')
-      .then(() => undefined)
       .catch(() => {})
+      .then(() => {
+        // state restored before this point was applied without animation
+        document.documentElement.classList.remove('mdr-booting')
+      })
     return revealPromise
   }
   let releaseFullLoads = () => {}
@@ -382,10 +373,6 @@ async function boot() {
 
     const { createEditor } = await import('./editor/createEditor')
     const editor = await createEditor(document.getElementById('editor-host')!)
-    ui.registerEditor(editor)
-    const sourceMap = workerSourceMap()
-    const store = createDocumentStore(tauriFiles, editor, sourceMap)
-    ui.registerStore(store)
     void mark('editor')
 
     const overrides = await overridesPromise
@@ -395,65 +382,17 @@ async function boot() {
         : localStorageSession(
             overrides.sessionKey ? `mdr.session.${overrides.sessionKey}` : 'mdr.session',
           )
-    const workspace = createWorkspace(
-      tauriFiles,
+    // a named session keeps its own sidebar state too
+    if (overrides.sessionKey) bindSidebarStorage(overrides.sessionKey)
+    const sourceMap = workerSourceMap()
+    const { store, workspace } = wireApp({
+      editor,
+      files: tauriFiles,
+      sourceMap,
       session,
-      () => store.current()?.path ?? null,
-    )
-    ui.registerWorkspace(workspace)
+      host: tauriHost,
+    })
     const savedSession = workspace.loadSession()
-
-    let lastViewed: string | null = null
-    store.subscribe(() => {
-      const p = store.current()?.path ?? null
-      if (p !== null && p !== lastViewed) {
-        lastViewed = p
-        workspace.noteFileViewed(p)
-      }
-    })
-
-    // link clicks and image display URLs resolve against the doc's directory
-    editor.setLinkHandler((docId, href) => {
-      const t = classifyLink(docId !== null ? store.get(docId)?.path : null, href)
-      if (t.kind === 'http') {
-        void invoke('open_external', { url: t.url }).catch(() => {})
-      } else if (t.kind === 'local') {
-        void store.open(t.path).then(reportOpenResult)
-      }
-    })
-    editor.setResolver((docId, url) => {
-      const t = classifyImage(docId !== null ? store.get(docId)?.path : null, url)
-      if (t.kind === 'remote') return remoteImagePlaceholder(url)
-      if (t.kind === 'local') return convertFileSrc(t.path)
-      return url
-    })
-
-    let outlineTimer: ReturnType<typeof setTimeout> | undefined
-    editor.onChange((id) => {
-      store.noteEdit(id)
-      clearTimeout(outlineTimer)
-      outlineTimer = setTimeout(() => {
-        ui.set({ headings: editor.headings() })
-      }, 200)
-    })
-
-    let lastTitle = ''
-    let lastDocKey = ''
-    store.subscribe(() => {
-      const doc = store.current()
-      const title = doc ? `${doc.dirty ? '● ' : ''}${doc.name} - MD Reader` : 'MD Reader'
-      if (title !== lastTitle) {
-        lastTitle = title
-        void getCurrentWindow()
-          .setTitle(title)
-          .catch(() => {})
-      }
-      const key = doc ? `${doc.id}:${doc.mode}:${doc.loadVersion}` : ''
-      if (key !== lastDocKey) {
-        lastDocKey = key
-        ui.set({ headings: doc && doc.mode !== 'source' ? editor.headings() : [] })
-      }
-    })
 
     // resolves the configured theme; a user theme is read via IPC here so it
     // is applied before reveal() below and never flashes the builtin theme
@@ -528,14 +467,14 @@ async function boot() {
       void workspace.refresh()
     })
 
+    // files forwarded by later launches, including any that arrived while
+    // this one was still booting
     tauriFiles.onOpenPaths((ps) => {
       ps.forEach((p) => void store.open(p).then(reportOpenResult))
     })
 
-    installKeys(store)
-    installContextMenu()
-    installDragDrop(store)
-    installCloseGuard(store)
+    installDragDrop(store, workspace)
+    installCloseGuard(store, workspace)
 
     if (selftest) await runSelftest(store, editor, sourceMap)
   } finally {

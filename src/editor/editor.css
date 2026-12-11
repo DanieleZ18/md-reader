@@ -10,17 +10,3 @@
 .mdr-editor-slot[hidden] {
   display: none;
 }
-
-/* A slot hidden > 5 s loses its CodeMirror views (IO teardown) and shows this
-   placeholder for a frame before re-init. Keep it pixel-identical to the
-   .cm-editor so switching back doesn't flicker or shift layout. */
-.milkdown .milkdown-code-block .milkdown-code-block-placeholder {
-  margin: 0;
-  padding: 4px 2px 4px 6px;
-  font-family: var(--mdr-font-mono);
-  font-size: 0.84375em; /* 13.5px — matches .cm-editor so swaps don't shift layout */
-  line-height: 1.6;
-  white-space: pre;
-  overflow-x: auto;
-  color: var(--mdr-code-text);
-}

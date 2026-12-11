@@ -2,7 +2,6 @@ import { describe, expect, test } from 'vitest'
 import { page } from 'vitest/browser'
 import { mountApp } from './mountApp'
 import { parseFile } from '../src/lib/markdownFile'
-import { classifyImage, remoteImagePlaceholder } from '../src/lib/mediaUrl'
 import { diffBlocks, firstTextPos, M } from './helpers'
 import type { DocumentStore, Doc } from '../src/state/documents'
 import type { MemoryFiles } from './memoryFiles'
@@ -123,12 +122,6 @@ describe('image paragraphs', () => {
     const md =
       'para one\n\n![标志](./a.png "标题")\n\n文字 ![图](b.png) 文字\n\n尾段\n\n![网](https://example.com/x.png)\n'
     const { editor, store, files } = await mountApp()
-    editor.setResolver((docId, url) => {
-      const t = classifyImage(docId !== null ? store.get(docId)?.path : null, url)
-      if (t.kind === 'remote') return remoteImagePlaceholder(url)
-      if (t.kind === 'local') return `asset://localhost/${t.path}`
-      return url
-    })
     files.put('D:\save\img.md', md)
     const r = await store.open('D:\save\img.md')
     if (!('id' in r)) throw new Error(`open failed: ${JSON.stringify(r)}`)

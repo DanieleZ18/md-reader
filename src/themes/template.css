@@ -53,7 +53,7 @@
   /* 字体与排版 */
   --mdr-font-latin: 'Inter Variable';      /* 西文正文字体 */
   --mdr-font-cjk: 'Microsoft YaHei UI';    /* 中文正文字体 */
-  --mdr-font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace; /* 代码字体 */
+  --mdr-font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, var(--mdr-font-cjk), monospace; /* 代码字体 */
   --mdr-font-size: 16px;                   /* 正文字号 */
   --mdr-line-height: 1.75;                 /* 正文行高 */
   --mdr-doc-width: 720px;                  /* 正文栏最大宽度 */

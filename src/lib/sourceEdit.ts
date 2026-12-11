@@ -1,26 +1,35 @@
+import { matchBlocks } from './blockMatch'
 import type { Eol } from './markdownFile'
 
-function rawOffset(raw: string, lfOffset: number): number {
-  let li = 0
-  let ri = 0
-  while (ri < raw.length && li < lfOffset) {
-    if (raw[ri] === '\r' && raw[ri + 1] === '\n') ri += 2
-    else ri += 1
-    li += 1
-  }
-  return ri
-}
-
 export function spliceEdit(raw: string, editedLf: string, eol: Eol): string {
-  const lf = raw.replace(/\r\n?/g, '\n')
-  let p = 0
-  const maxP = Math.min(lf.length, editedLf.length)
-  while (p < maxP && lf[p] === editedLf[p]) p++
-  let s = 0
-  const maxS = Math.min(lf.length - p, editedLf.length - p)
-  while (s < maxS && lf[lf.length - 1 - s] === editedLf[editedLf.length - 1 - s]) s++
-  const rawStart = rawOffset(raw, p)
-  const rawEnd = rawOffset(raw, lf.length - s)
-  const mid = editedLf.slice(p, editedLf.length - s).replace(/\n/g, eol)
-  return raw.slice(0, rawStart) + mid + raw.slice(rawEnd)
+  // Uniform files need no diff. Only mixed endings (or lone CRs) carry
+  // information that the textarea's LF representation has lost.
+  if (eol === '\n' && !raw.includes('\r')) return editedLf
+  if (eol === '\r\n' && !/\r(?!\n)|(?<!\r)\n/.test(raw)) return editedLf.replace(/\n/g, eol)
+
+  const endings = raw.match(/\r\n?|\n/g) ?? []
+  const before = raw.split(/\r\n?|\n/)
+  const after = editedLf.split('\n')
+  const matches = matchBlocks(after, before)
+  // Equal-length replacement runs are edits in place. Keep those line
+  // endings too, rather than normalizing everything between distant edits.
+  let oldStart = 0
+  let newStart = 0
+  for (let i = 0; i <= after.length; i++) {
+    const j = i === after.length ? before.length : matches[i]
+    if (j === null) continue
+    if (i - newStart === j - oldStart) {
+      for (let k = newStart; k < i; k++) matches[k] = oldStart + k - newStart
+    }
+    oldStart = j + 1
+    newStart = i + 1
+  }
+  for (let i = 0; i < after.length - 1; i++) {
+    const j = matches[i]
+    const ending = j === null ? eol : endings[j] ?? eol
+    // A blank LF after a standalone CR would be read as a single newline.
+    const wouldJoin = !after[i] && ending === '\n' && after[i - 1]?.endsWith('\r')
+    after[i] += wouldJoin ? '\r\n' : ending
+  }
+  return after.join('')
 }

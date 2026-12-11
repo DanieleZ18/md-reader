@@ -27,7 +27,10 @@ export function resolveDocPath(
   docPath: string | null | undefined,
   rel: string,
 ): string | null {
-  const bare = decode(stripFragment(rel))
+  return resolveBarePath(docPath, decode(stripFragment(rel)))
+}
+
+function resolveBarePath(docPath: string | null | undefined, bare: string): string | null {
   if (bare === '') return null
   // drive-letter and UNC paths before the scheme check: C:/x also matches ://
   if (isAbsPath(bare)) {
@@ -62,7 +65,7 @@ export function classifyLink(
   if (HTTP_RE.test(href)) return { kind: 'http', url: href }
   const bare = decode(stripFragment(href))
   if (!MD_RE.test(bare)) return { kind: 'ignore' }
-  const p = resolveDocPath(docPath, bare)
+  const p = resolveBarePath(docPath, bare)
   return p !== null ? { kind: 'local', path: p } : { kind: 'ignore' }
 }
 

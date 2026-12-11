@@ -31,6 +31,12 @@ test('insert, delete and reorder keep matched blocks verbatim', () => {
   expect(mergeForSave(base, '- a\n\nC\n', '\n')).toBe('* a\n\nC\n')
   expect(mergeForSave(base, 'C\n\n- a\n', '\n')).toContain('* a')
 })
+test('editing one of two look-alike blocks leaves the other byte-identical', () => {
+  // both paragraphs serialize to the same text; only the source differs
+  const base = buildBaseline('_same_\n\n*same*\n', '*same*\n\n*same*\n')!
+  expect(mergeForSave(base, 'changed\n\n*same*\n', '\n')).toBe('changed\n\n*same*\n')
+  expect(mergeForSave(base, '*same*\n\nchanged\n', '\n')).toBe('_same_\n\nchanged\n')
+})
 test('structure mismatch gives null', () => {
   expect(buildBaseline('a\n\n[x]: http://e.com\n', 'a\n')).toBeNull()
 })

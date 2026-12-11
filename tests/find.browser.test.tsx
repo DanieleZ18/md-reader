@@ -38,6 +38,17 @@ function openFind() {
 const MD = 'foo bar foo\n\nbaz foo qux\n\n```\nfoo code\n```\n'
 
 describe('find bar', () => {
+  test('only matches document text, not the code block copy button', async () => {
+    const { editor } = await mountApp({ markdown: '```\n复制一份\n```\n' })
+    await waitFor(() => editor.view().dom.querySelector('.copy-button') !== null)
+    openFind()
+    await waitFor(() => document.querySelector('.mdr-find-input') !== null)
+    const bar = lastBar()
+    setInput(bar.querySelector('input')!, '复制')
+    await waitFor(() => bar.querySelector('.mdr-find-count')!.textContent === '1/1')
+    toggleFind()
+  })
+
   test('counts matches incl. code blocks and cycles, never dirtying the doc', async () => {
     const { editor, store } = await mountApp({ markdown: MD })
     const id = store.snapshot().docs[0].id

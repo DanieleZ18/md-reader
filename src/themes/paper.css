@@ -23,7 +23,7 @@
   --mdr-code-text: #3b332a;
   --mdr-font-latin: Georgia, 'Times New Roman';
   --mdr-font-cjk: 'Microsoft YaHei UI';
-  --mdr-font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace;
+  --mdr-font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, var(--mdr-font-cjk), monospace;
   --mdr-font-size: 16px;
   --mdr-line-height: 1.8;
   --mdr-doc-width: 680px;

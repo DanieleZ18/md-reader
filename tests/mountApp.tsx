@@ -4,9 +4,9 @@ import '@fontsource-variable/inter'
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { AppShell } from '../src/ui/AppShell'
 import { applyTheme } from '../src/state/themes'
-import { ui } from '../src/state/ui'
-import { createDocumentStore, type DocumentStore } from '../src/state/documents'
-import { createWorkspace, nullSession, type Workspace } from '../src/state/workspace'
+import { wireApp, type AppHost } from '../src/app/wire'
+import type { DocumentStore } from '../src/state/documents'
+import { nullSession, type Workspace } from '../src/state/workspace'
 import { workerSourceMap } from '../src/lib/sourceMapService'
 import type { EditorHandle } from '../src/editor/createEditor'
 import { MemoryFiles } from './memoryFiles'
@@ -20,6 +20,21 @@ const nextFrame = () =>
     }),
   )
 
+/** stands in for the Tauri window: records what the app asked of it */
+export class TestHost implements AppHost {
+  opened: string[] = []
+  titles: string[] = []
+  openExternal(url: string) {
+    this.opened.push(url)
+  }
+  assetUrl(path: string) {
+    return `asset://localhost/${path}`
+  }
+  setTitle(title: string) {
+    this.titles.push(title)
+  }
+}
+
 export async function mountApp(opts?: {
   markdown?: string
   name?: string
@@ -28,6 +43,7 @@ export async function mountApp(opts?: {
   store: DocumentStore
   files: MemoryFiles
   workspace: Workspace
+  host: TestHost
 }> {
   let eventId = 0
   mockWindows('main')
@@ -58,24 +74,15 @@ export async function mountApp(opts?: {
 
   const { createEditor } = await import('../src/editor/createEditor')
   const editor = await createEditor(document.getElementById('editor-host')!)
-  ui.registerEditor(editor)
   const files = new MemoryFiles()
-  const store = createDocumentStore(files, editor, workerSourceMap())
-  ui.registerStore(store)
-  const workspace = createWorkspace(
+  const host = new TestHost()
+  // the same wiring the real window uses, on in-memory files
+  const { store, workspace } = wireApp({
+    editor,
     files,
-    nullSession,
-    () => store.current()?.path ?? null,
-  )
-  ui.registerWorkspace(workspace)
-  editor.onChange((id) => store.noteEdit(id))
-  let lastViewed: string | null = null
-  store.subscribe(() => {
-    const p = store.current()?.path ?? null
-    if (p !== null && p !== lastViewed) {
-      lastViewed = p
-      workspace.noteFileViewed(p)
-    }
+    sourceMap: workerSourceMap(),
+    session: nullSession,
+    host,
   })
 
   if (opts?.markdown !== undefined) {
@@ -84,8 +91,7 @@ export async function mountApp(opts?: {
     files.put(path, opts.markdown)
     const r = await store.open(path)
     if ('id' in r) await store.ready(r.id)
-    ui.set({ headings: editor.headings() })
   }
   await nextFrame()
-  return { editor, store, files, workspace }
+  return { editor, store, files, workspace, host }
 }

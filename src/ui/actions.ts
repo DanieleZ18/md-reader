@@ -85,14 +85,8 @@ export async function closeDoc(doc: Doc): Promise<void> {
     })
     if (choice === 'cancel') return
     if (choice === 'primary') {
-      if (!(await saveDoc(doc))) return
+      if (!(await saveDoc(doc)) || store.get(doc.id)?.dirty) return
     }
   }
   store.close(doc.id)
-}
-
-export async function saveAllDocs(): Promise<boolean> {
-  const store = ui.get().store
-  if (!store) return false
-  return store.saveAll(pickSavePath)
 }

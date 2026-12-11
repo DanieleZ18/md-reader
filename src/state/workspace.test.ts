@@ -42,6 +42,9 @@ class FakeFiles implements FileApi {
   async writeFileAtomic() {
     return { mtimeMs: 1, size: 1 }
   }
+  async writeFileIfUnchanged() {
+    return { mtimeMs: 1, size: 1 }
+  }
   async listMarkdownDir(path: string): Promise<DirEntry[]> {
     this.listCalls.push(path)
     const entries = new Map<string, DirEntry>()
@@ -129,6 +132,24 @@ function seeded() {
 }
 
 describe('workspace', () => {
+  test('a late directory listing cannot add old-root files to quick open', async () => {
+    const files = seeded()
+    const ws = createWorkspace(files, nullSession, () => null)
+    const list = files.listMarkdownDir.bind(files)
+    let release!: () => void
+    files.listMarkdownDir = async (path) => {
+      if (path === 'D:\\ws') await new Promise<void>((resolve) => { release = resolve })
+      return list(path)
+    }
+    await ws.openFolder('D:\\ws')
+    const pending = ws.children('D:\\ws')
+    await ws.openFolder('D:\\other')
+    await ws.children('D:\\other')
+    release()
+    await pending
+    expect(ws.candidates({ docs: [], currentId: null }).map((c) => c.name)).toEqual(['x.md'])
+  })
+
   test('openFolder sets root, clears caches, lists root', async () => {
     const files = seeded()
     const ws = createWorkspace(files, new FakeSession(), () => null)
@@ -212,6 +233,40 @@ describe('workspace', () => {
     expect(emits).toBeGreaterThan(0)
     const names = (ws.snapshot().dirs.get('d:\\ws')?.state as DirEntry[]).map((e) => e.name)
     expect(names).toContain('new.md')
+  })
+
+  test('scans of one root never overlap; a request during a scan runs once after it', async () => {
+    const files = seeded()
+    let calls = 0
+    let running = 0
+    let maxRunning = 0
+    const gates: (() => void)[] = []
+    const scan = files.listMarkdownTree.bind(files)
+    files.listMarkdownTree = async (...a) => {
+      calls++
+      running++
+      maxRunning = Math.max(maxRunning, running)
+      await new Promise<void>((r) => gates.push(r))
+      running--
+      return scan(...a)
+    }
+    const ws = createWorkspace(files, nullSession, () => null)
+    await ws.openFolder('D:\\ws')
+    await tickN(3)
+    expect(calls).toBe(1)
+    // the window regains focus twice while the first scan is still running
+    await ws.refresh()
+    await ws.refresh()
+    await tickN(3)
+    expect(calls).toBe(1)
+    gates.shift()!()
+    await tickN(3)
+    expect(calls).toBe(2)
+    gates.shift()!()
+    await tickN(3)
+    expect(calls).toBe(2)
+    expect(maxRunning).toBe(1)
+    expect(ws.snapshot().scanned.length).toBe(4)
   })
 
   test('session round-trips root, current, recents, expanded', async () => {

@@ -29,7 +29,14 @@ function clearHighlights() {
 function collectMatches(root: ParentNode, q: string): Match[] {
   const matches: Match[] = []
   const lq = q.toLowerCase()
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT
+      return (node as Element).classList.contains('tools')
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_SKIP
+    },
+  })
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
     const text = node.data.toLowerCase()
     let i = 0

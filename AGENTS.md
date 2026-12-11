@@ -18,7 +18,7 @@ Windows 11 本地 Markdown 阅读编辑器：Tauri 2（系统 WebView2）+ React
 
 ## 调试用环境变量（不设置时无作用）
 
-`MDR_PERF_LOG`、`MDR_PERF_T0`、`MDR_PERF_EXIT`（启动计时）、`MDR_SELFTEST`（内容安全策略自检）、`MDR_THEME`（`light`、`dark` 或 `file:<主题文件名>`）、`MDR_THEMES_DIR`（换掉用户主题目录）、`MDR_SIDEBAR`（截图时固定外观，不写入用户设置）。`MDR_NO_FOCUS=1`：显示窗口时不抢焦点，所有自动启动应用的脚本都要设。`MDR_SESSION_KEY`：会话（根文件夹/当前文档/最近打开/展开目录）存 localStorage；设名字改用 `mdr.session.<名字>`，设 `off` 不读不写；自动启动应用的脚本都设 `harness`，绝不能碰用户自己的会话。自动测试只打开 `work/harness/` 里的副本，不直接打开 `tests/fixtures/` 里的文件。
+`MDR_PERF_LOG`、`MDR_PERF_T0`、`MDR_PERF_EXIT`（启动计时）、`MDR_SELFTEST`（真实窗口自检：内容安全策略、保存往返、带版本核对的写入、命令互不阻塞、导航拦截；值是报告文件的路径，写完即退出）、`MDR_THEME`（`light`、`dark` 或 `file:<主题文件名>`）、`MDR_THEMES_DIR`（换掉用户主题目录）、`MDR_SIDEBAR`（截图时固定外观，不写入用户设置）。`MDR_NO_FOCUS=1`：显示窗口时不抢焦点，所有自动启动应用的脚本都要设。`MDR_SESSION_KEY`：会话（根文件夹/当前文档/最近打开/展开目录）和侧栏收起状态存 localStorage；设名字改用 `mdr.session.<名字>`、`mdr.sidebarCollapsed.<名字>`，设 `off` 不读不写；自动启动应用的脚本都设 `harness`，绝不能碰用户自己的会话。自动测试只打开 `work/harness/` 里的副本，不直接打开 `tests/fixtures/` 里的文件。
 
 ## 约定
 

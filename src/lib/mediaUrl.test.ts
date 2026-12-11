@@ -36,6 +36,12 @@ describe('classifyLink', () => {
       path: 'D:\\notes\\sub\\my doc.md',
     })
   })
+  test('an encoded hash and literal percent escape belong to the filename', () => {
+    expect(classifyLink(DOC, 'a%23b%2520c.md#section')).toEqual({
+      kind: 'local',
+      path: 'D:\\notes\\sub\\a#b%20c.md',
+    })
+  })
   test('windows absolute path', () => {
     expect(classifyLink(DOC, 'C:/abs/x.md')).toEqual({
       kind: 'local',

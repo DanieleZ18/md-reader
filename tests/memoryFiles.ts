@@ -52,6 +52,18 @@ export class MemoryFiles implements FileApi {
     this.files.set(path, { bytes, mtimeMs: ++this.clock })
     return { mtimeMs: this.clock, size: bytes.length }
   }
+  async writeFileIfUnchanged(
+    path: string,
+    bytes: Uint8Array,
+    expect: { mtimeMs: number; size: number } | null,
+  ) {
+    const f = this.files.get(path)
+    if (!f && expect) return { conflict: 'removed' as const, current: null }
+    if (f && (!expect || f.mtimeMs !== expect.mtimeMs || f.bytes.length !== expect.size)) {
+      return { conflict: 'modified' as const, current: { mtimeMs: f.mtimeMs, size: f.bytes.length } }
+    }
+    return this.writeFileAtomic(path, bytes)
+  }
   async listMarkdownDir(path: string): Promise<DirEntry[]> {
     const entries = new Map<string, DirEntry>()
     for (const p of this.files.keys()) {

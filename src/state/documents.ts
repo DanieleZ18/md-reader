@@ -1,4 +1,4 @@
-import type { FileApi } from '../platform/files'
+import type { FileApi, FileStamp } from '../platform/files'
 import type { EditorHandle } from '../editor/createEditor'
 import type { SourceMapService } from '../lib/sourceMapService'
 import type { Baseline } from '../lib/sourceMap'
@@ -83,7 +83,10 @@ interface Rec {
   savedSourceLf: string
   mtimeMs: number
   size: number
-  skipCheck: boolean
+  conflictStamp: FileStamp | null
+  acceptedStamp: FileStamp | null
+  diskGen: number
+  editGen: number
   saveChain: Promise<void>
   loadGen: number
   needsEditorOpen: boolean
@@ -192,6 +195,12 @@ export function createDocumentStore(
     })()
   }
 
+  const flagConflict = (r: Rec, stamp: FileStamp | null) => {
+    r.conflictStamp = stamp
+    r.acceptedStamp = null
+    patch(r.doc.id, { external: stamp ? 'modified' : 'removed' })
+  }
+
   const doSave = async (id: string, saveAsPath?: string): Promise<boolean> => {
     const target = saveAsPath ?? recs.get(id)?.doc.path ?? null
     await store.ready(id)
@@ -204,22 +213,18 @@ export function createDocumentStore(
         patch(id, { error: '这个文件已经打开了' })
         return false
       }
-    } else if (!computeDirty(r) && r.doc.external !== 'removed') {
+    } else if (!computeDirty(r) && r.doc.external !== 'removed' && !r.acceptedStamp) {
       return true
     }
+    if (r.doc.mode === 'pending') return false
+    r.diskGen++
     patch(id, { saving: true })
     try {
-      if (saveAsPath === undefined && !r.skipCheck && r.doc.external !== 'removed') {
-        const st = await files.statFile(target)
-        if (!st) {
-          patch(id, { external: 'removed' })
-          return false
-        }
-        if (st.mtimeMs !== r.mtimeMs || st.size !== r.size) {
-          patch(id, { external: 'modified' })
-          return false
-        }
-      }
+      // Capture the version before merging. Even "keep mine" authorizes only
+      // the version that triggered the prompt; a removed path must stay empty.
+      const expected = r.doc.external === 'removed'
+        ? null
+        : r.acceptedStamp ?? { mtimeMs: r.mtimeMs, size: r.size }
       // Snapshot the edit buffers now: anything typed while the write is
       // in flight must stay dirty, and must not be marked as saved.
       const fmSnap = r.fmInner
@@ -250,14 +255,21 @@ export function createDocumentStore(
         newFm = r.rawFrontMatter
           ? rebuildFrontMatter(r.rawFrontMatter, fmSnap, r.eol)
           : null
+        if (newFm && prep.body && !newFm.endsWith('\n')) newFm += r.eol
         newRawBody = prep.body
         newBody = toLf(prep.body)
         bytes = serializeFile({ bom: r.bom, frontMatter: newFm, body: prep.body })
       }
-      const st = await files.writeFileAtomic(target, bytes)
+      const st = saveAsPath === undefined
+        ? await files.writeFileIfUnchanged(target, bytes, expected)
+        : await files.writeFileAtomic(target, bytes)
+      if ('conflict' in st) {
+        flagConflict(r, st.current)
+        return false
+      }
       r.mtimeMs = st.mtimeMs
       r.size = st.size
-      r.skipCheck = false
+      r.conflictStamp = r.acceptedStamp = null
       const p: Partial<Doc> = { external: 'none', error: null }
       if (prepNext && captured) {
         editor.markSaved(id, captured)
@@ -312,42 +324,21 @@ export function createDocumentStore(
     emit()
   }
 
-  const recheckFile = (id: string, path: string) => {
-    void files.statFile(path).then((st) => {
-      const r = recs.get(id)
-      if (!r) return
-      if (!st) {
-        patch(id, { external: 'removed' })
-        return
-      }
-      if (st.mtimeMs === r.mtimeMs && st.size === r.size) return
-      // own saves update mtimeMs/size, so this is a genuine external change
-      if (computeDirty(r)) {
-        patch(id, { external: 'modified' })
-        return
-      }
-      // clean doc: reload silently; a background doc must not steal the
-      // current doc or focus, a current doc keeps its scroll position —
-      // editor.open restores it synchronously around the commit
-      void store.reloadFromDisk(id)
-    })
-  }
-
   files.onFileChanged(({ path, kind }) => {
     const id = byPath.get(pathKey(path))
-    if (!id || !recs.has(id)) return
-    if (kind === 'removed') {
-      patch(id, { external: 'removed' })
-      return
-    }
-    const r0 = recs.get(id)!
+    if (!id) return
+    const r = recs.get(id)
+    if (!r) return
     // an event arriving mid-save is re-checked after the write lands; own
     // writes then match mtimeMs/size and are ignored
-    if (r0.doc.saving) {
-      void r0.saveChain.then(() => recheckFile(id, path))
-      return
+    if (r.doc.saving) {
+      void r.saveChain.then(() => reload(id, true))
+    } else if (kind === 'removed') {
+      r.diskGen++
+      flagConflict(r, null)
+    } else {
+      void reload(id, true)
     }
-    recheckFile(id, path)
   })
 
   const openRecord = (r: Rec) => {
@@ -382,7 +373,10 @@ export function createDocumentStore(
     savedSourceLf: '',
     mtimeMs: 0,
     size: 0,
-    skipCheck: false,
+    conflictStamp: null,
+    acceptedStamp: null,
+    diskGen: 0,
+    editGen: 0,
     saveChain: Promise.resolve(),
     loadGen: 0,
     needsEditorOpen: false,
@@ -426,6 +420,7 @@ export function createDocumentStore(
     } catch (e) {
       return { failed: errText(e) }
     }
+    if (read.bytes.length > TOO_LARGE) return { refused: 'too-large' }
     const parsed = parseFile(read.bytes)
     const id = `doc-${++counter}`
     const name = baseName(path)
@@ -465,6 +460,96 @@ export function createDocumentStore(
         size: read.size,
       }),
     )
+  }
+
+  // Only the latest read may commit, and only if the user hasn't edited
+  // since it started. A manual reload may discard the edits already visible
+  // when the user clicked "load from disk", never subsequent ones.
+  const reload = async (id: string, automatic: boolean) => {
+    const r = recs.get(id)
+    if (!r || r.doc.path === null || r.doc.saving) return
+    const path = r.doc.path
+    const gen = ++r.diskGen
+    const editGen = r.editGen
+    const stale = () => recs.get(id) !== r || r.diskGen !== gen
+    let read: { bytes: Uint8Array } & FileStamp
+    try {
+      const st = await files.statFile(path)
+      if (stale()) return
+      if (!st) {
+        flagConflict(r, null)
+        if (!automatic) patch(id, { error: '无法载入：文件不存在' })
+        return
+      }
+      if (automatic) {
+        const known = r.acceptedStamp ?? r
+        if (st.mtimeMs === known.mtimeMs && st.size === known.size && r.doc.external === 'none') return
+        if (computeDirty(r) || r.acceptedStamp) {
+          flagConflict(r, st)
+          return
+        }
+      }
+      if (st.size > TOO_LARGE) {
+        patch(id, { error: '文件超过 5MB，无法重新载入' })
+        return
+      }
+      read = await files.readFile(path)
+    } catch (e) {
+      if (!stale()) patch(id, { error: `无法载入：${errText(e)}` })
+      return
+    }
+    if (stale()) return
+    if (read.bytes.length > TOO_LARGE) {
+      patch(id, { error: '文件超过 5MB，无法重新载入' })
+      return
+    }
+    if (editGen !== r.editGen || (automatic && computeDirty(r))) {
+      flagConflict(r, { mtimeMs: read.mtimeMs, size: read.size })
+      return
+    }
+    const parsed = parseFile(read.bytes)
+    r.loadGen++
+    r.readyResolve?.()
+    r.mtimeMs = read.mtimeMs
+    r.size = read.size
+    r.conflictStamp = r.acceptedStamp = null
+    r.doc = {
+      ...r.doc,
+      external: 'none',
+      error: null,
+      loadVersion: r.doc.loadVersion + 1,
+      dirty: false,
+      mode: parsed.ok ? 'pending' : 'source',
+      readOnly: parsed.ok ? null : 'not-utf8',
+      hasFrontMatter: parsed.ok && parsed.frontMatter !== null,
+    }
+    if (!parsed.ok) {
+      r.rawText = new TextDecoder().decode(read.bytes)
+      r.sourceLf = r.savedSourceLf = toLf(r.rawText)
+      r.readyPromise = Promise.resolve()
+      editor.close(id)
+      emit()
+      return
+    }
+    r.bom = parsed.bom
+    r.eol = parsed.eol
+    r.rawFrontMatter = parsed.frontMatter
+    r.body = toLf(parsed.body)
+    r.rawBody = parsed.body
+    r.rawText = (parsed.frontMatter ?? '') + parsed.body
+    r.fmInner = r.savedFmInner = parsed.frontMatter !== null ? frontMatterInner(parsed.frontMatter) : ''
+    r.sourceLf = r.savedSourceLf = ''
+    r.baseline = null
+    r.needsEditorOpen = currentId !== id
+    if (r.needsEditorOpen) {
+      editor.close(id)
+    } else {
+      newReady(r)
+      editor.open(id, r.body)
+      editor.setReadonly(true)
+      runBaseline(id)
+    }
+    emit()
   }
 
   const store: DocumentStore = {
@@ -516,6 +601,8 @@ export function createDocumentStore(
     },
 
     noteEdit(id) {
+      const r = recs.get(id)
+      if (r) r.editGen++
       refreshDirty(id)
     },
 
@@ -527,7 +614,8 @@ export function createDocumentStore(
 
     setFrontMatter(id, inner) {
       const r = recs.get(id)
-      if (!r) return
+      if (!r || r.doc.mode !== 'rich' || r.doc.readOnly !== null) return
+      r.editGen++
       r.fmInner = inner
       refreshDirty(id)
     },
@@ -541,6 +629,7 @@ export function createDocumentStore(
     setSourceText(id, lfText) {
       const r = recs.get(id)
       if (!r || r.doc.mode !== 'source') return
+      r.editGen++
       r.sourceLf = lfText
       refreshDirty(id)
     },
@@ -609,70 +698,16 @@ export function createDocumentStore(
       }
     },
 
-    async reloadFromDisk(id) {
-      const r = recs.get(id)
-      if (!r || r.doc.path === null) return
-      let read: { bytes: Uint8Array; mtimeMs: number; size: number }
-      try {
-        read = await files.readFile(r.doc.path)
-      } catch (e) {
-        patch(id, { error: `无法载入：${errText(e)}` })
-        return
-      }
-      const parsed = parseFile(read.bytes)
-      r.loadGen++
-      const p: Partial<Doc> = {
-        external: 'none',
-        error: null,
-        loadVersion: r.doc.loadVersion + 1,
-      }
-      if (!parsed.ok) {
-        const text = new TextDecoder().decode(read.bytes)
-        r.rawText = text
-        r.sourceLf = r.savedSourceLf = toLf(text)
-        r.doc = { ...r.doc, ...p, mode: 'source', readOnly: 'not-utf8', dirty: false }
-        r.readyPromise = Promise.resolve()
-        editor.close(id)
-        emit()
-        return
-      }
-      r.bom = parsed.bom
-      r.eol = parsed.eol
-      r.rawFrontMatter = parsed.frontMatter
-      r.body = toLf(parsed.body)
-      r.rawBody = parsed.body
-      r.rawText = (parsed.frontMatter ?? '') + parsed.body
-      const inner = parsed.frontMatter !== null ? frontMatterInner(parsed.frontMatter) : ''
-      r.fmInner = r.savedFmInner = inner
-      r.sourceLf = r.savedSourceLf = ''
-      r.baseline = null
-      r.mtimeMs = read.mtimeMs
-      r.size = read.size
-      r.skipCheck = false
-      r.doc = {
-        ...r.doc,
-        ...p,
-        mode: 'pending',
-        readOnly: null,
-        hasFrontMatter: parsed.frontMatter !== null,
-        dirty: false,
-      }
-      emit()
-      if (currentId === id) {
-        newReady(r)
-        editor.open(id, r.body)
-        editor.setReadonly(true)
-        runBaseline(id)
-      } else {
-        r.needsEditorOpen = true
-        editor.close(id)
-      }
+    reloadFromDisk(id) {
+      return reload(id, false)
     },
 
     keepMine(id) {
       const r = recs.get(id)
-      if (!r) return
-      r.skipCheck = true
+      if (!r?.conflictStamp || r.doc.saving) return
+      r.diskGen++
+      r.acceptedStamp = r.conflictStamp
+      r.conflictStamp = null
       patch(id, { external: 'none' })
     },
   }

@@ -89,6 +89,8 @@ export const nullSession: SessionStore = {
 
 const TREE_MAX_FILES = 5000
 const TREE_MAX_DEPTH = 8
+/** directories read per scan; bounds the walk of a root with few Markdown files */
+const TREE_MAX_DIRS = 20000
 
 export interface Workspace {
   subscribe(cb: () => void): () => void
@@ -150,11 +152,27 @@ export function createWorkspace(
     session.save(sessionData())
   }
 
+  // One scan per root at a time: a big folder takes seconds to walk, and the
+  // window regaining focus asks again every few seconds. A request that
+  // arrives during a scan runs once after it.
+  let scan: { key: string; again: boolean } | null = null
+
   const rescan = async (rootPath: string) => {
-    const files2 = await files.listMarkdownTree(rootPath, TREE_MAX_FILES, TREE_MAX_DEPTH).catch(() => [])
+    const key = pathKey(rootPath)
+    if (scan?.key === key) {
+      scan.again = true
+      return
+    }
+    const mine = (scan = { key, again: false })
+    const files2 = await files
+      .listMarkdownTree(rootPath, TREE_MAX_FILES, TREE_MAX_DEPTH, TREE_MAX_DIRS)
+      .catch(() => [])
+    if (scan !== mine) return
+    scan = null
     // drop the result if the root changed while scanning
-    if (snap.root && pathKey(snap.root.path) === pathKey(rootPath)) {
+    if (snap.root && pathKey(snap.root.path) === key) {
       patch({ scanned: files2 })
+      if (mine.again) void rescan(rootPath)
     }
   }
 
@@ -170,6 +188,7 @@ export function createWorkspace(
   }
 
   const children = (dir: string): Promise<DirEntry[]> => {
+    const root = snap.root
     const key = pathKey(dir)
     const slot = snap.dirs.get(key)
     if (slot?.pending) return slot.pending
@@ -178,11 +197,13 @@ export function createWorkspace(
     const pending = (async () => {
       try {
         const entries = await listDir(dir)
+        if (snap.root !== root) return []
         const m = new Map(snap.dirs)
         m.set(key, { path: dir, state: entries })
         patch({ dirs: m })
         return entries
       } catch {
+        if (snap.root !== root) return []
         const m = new Map(snap.dirs)
         m.set(key, { path: dir, state: 'error' })
         patch({ dirs: m })
@@ -270,6 +291,7 @@ export function createWorkspace(
         }
       }),
     )
+    if (snap.root !== root) return
     if (changed) patch({ dirs: next })
     void rescan(root.path)
   }

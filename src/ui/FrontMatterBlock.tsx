@@ -26,7 +26,7 @@ export function FrontMatterBlock() {
             className="mdr-fm-text"
             defaultValue={text}
             spellCheck={false}
-            readOnly={doc.readOnly !== null}
+            readOnly={doc.mode !== 'rich' || doc.readOnly !== null}
             rows={Math.max(1, text.split('\n').length)}
             onInput={(e) => {
               const el = e.currentTarget
