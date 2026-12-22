@@ -1,10 +1,13 @@
 mod files;
+mod page;
+#[cfg(windows)]
+mod stuck;
 mod themes;
 mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -15,6 +18,14 @@ struct ThemesWatchState(Mutex<Option<themes::ThemeWatcher>>);
 /// a launch that arrives while the first one is still booting is not lost.
 struct PendingPaths(Mutex<Vec<String>>);
 struct PerfStart(Instant);
+
+/// How long one of WebView2's processes may stay frozen before it is replaced.
+const FROZEN_PATIENCE: Duration = Duration::from_secs(5);
+/// How long the process may take to end once its window goes away.
+const CLOSING_LIMIT: Duration = Duration::from_secs(5);
+/// How long a running instance may take to answer a new launch. Longer than
+/// CLOSING_LIMIT, so that one that is closing gets out of the way by itself.
+const ANSWER_PATIENCE: Duration = Duration::from_secs(7);
 
 /// Runs disk work off the main thread. A command without `async` runs on the
 /// main thread and holds up the window and every other command for as long
@@ -222,10 +233,12 @@ struct UiOverrides {
     theme: Option<String>,
     sidebar: Option<String>,
     session_key: Option<String>,
+    recovered: bool,
 }
 
+/// The first thing a page asks for, which also tells that it runs.
 #[tauri::command]
-fn ui_overrides() -> UiOverrides {
+fn ui_overrides(page: State<'_, page::Page>) -> UiOverrides {
     let read = |key: &str, valid: &[&str]| {
         std::env::var(key)
             .ok()
@@ -239,6 +252,8 @@ fn ui_overrides() -> UiOverrides {
         // Any name switches the session to `mdr.session.<name>`; "off"
         // disables session read and write entirely (used by test harnesses).
         session_key: std::env::var("MDR_SESSION_KEY").ok().filter(|s| !s.is_empty()),
+        // this page takes the place of one whose process ended
+        recovered: page.start(Instant::now()),
     }
 }
 
@@ -537,11 +552,40 @@ async fn browser_accelerators_enabled(app: tauri::AppHandle) -> Option<bool> {
                     .map(|_| enabled.as_bool()),
             );
         });
-        rx.recv_timeout(std::time::Duration::from_secs(2)).ok().flatten()
+        rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
     }
 }
 
+/// Everything but VISIBLE, so that restoring never calls `show` itself.
+fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
+    use tauri_plugin_window_state::StateFlags;
+    StateFlags::all() & !StateFlags::VISIBLE
+}
+
+#[cfg(windows)]
+fn ask_to_end_stuck_instance() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let text = wide(
+        "MD Reader 已经在运行，但一直没有响应。\n\n要结束它并重新打开吗？它里面没保存的修改会丢失。",
+    );
+    let title = wide("MD Reader");
+    let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND;
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), style) == IDYES }
+}
+
 pub fn run(start: Instant) {
+    let context = tauri::generate_context!();
+    // before anything else: the single-instance plugin would hand our files to
+    // an instance that no longer answers, and quit without a word
+    #[cfg(windows)]
+    {
+        let id = &context.config().identifier;
+        let launch = stuck::clear_stuck_instance(id, ANSWER_PATIENCE, ask_to_end_stuck_instance);
+        if launch == stuck::Launch::Stop {
+            return;
+        }
+    }
     let startup = collect_startup_paths();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
@@ -591,8 +635,7 @@ pub fn run(start: Instant) {
                 _ => tauri_plugin_window_state::DEFAULT_FILENAME.to_string(),
             };
             tauri_plugin_window_state::Builder::default()
-                .with_state_flags(tauri_plugin_window_state::StateFlags::all()
-                    & !tauri_plugin_window_state::StateFlags::VISIBLE)
+                .with_state_flags(window_state_flags())
                 .with_filename(filename)
                 .build()
         })
@@ -601,7 +644,27 @@ pub fn run(start: Instant) {
         .manage(PendingPaths(Mutex::new(startup)))
         .manage(WatchState(Mutex::new(None)))
         .manage(ThemesWatchState(Mutex::new(None)))
+        .manage(page::Page::new())
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { .. } => page::close_requested(window),
+            // comes before WebView2 is closed, which is where it can hang
+            tauri::WindowEvent::Destroyed => {
+                window.state::<page::Page>().close();
+                #[cfg(windows)]
+                if let Some(guard) = window.try_state::<stuck::Guard>() {
+                    guard.closing(CLOSING_LIMIT);
+                }
+            }
+            _ => {}
+        })
         .setup(move |app| {
+            #[cfg(windows)]
+            if let Some(win) = app.get_webview_window("main") {
+                page::watch(&win);
+                if let Ok(hwnd) = win.hwnd() {
+                    app.manage(stuck::Guard::new(hwnd.0 as _, FROZEN_PATIENCE));
+                }
+            }
             // Show the window at 0% alpha so the compositor paints while the
             // frontend boots. A restore to "maximized" only flags the window:
             // tao defers the actual ShowWindow(SW_MAXIMIZE) until the window is
@@ -647,7 +710,7 @@ pub fn run(start: Instant) {
             // content frame; a broken boot must not leave an invisible app.
             let app = app.handle().clone();
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(3));
+                std::thread::sleep(Duration::from_secs(3));
                 if let Some(win) = app.get_webview_window("main") {
                     if awaiting_first_reveal(&win) {
                         reveal_main(&app);
@@ -680,7 +743,7 @@ pub fn run(start: Instant) {
             browser_accelerators_enabled,
             reveal_window,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
 

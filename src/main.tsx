@@ -363,13 +363,14 @@ async function boot() {
   void invoke('disable_browser_accelerator_keys').catch(() => {})
 
   try {
-    const overridesPromise = invoke<{
+    interface Overrides {
       theme?: string | null
       sidebar?: string | null
       sessionKey?: string | null
-    }>('ui_overrides').catch(
-      () => ({}) as { theme?: string | null; sidebar?: string | null; sessionKey?: string | null },
-    )
+      /** this page takes the place of one whose process ended */
+      recovered?: boolean
+    }
+    const overridesPromise = invoke<Overrides>('ui_overrides').catch((): Overrides => ({}))
 
     const { createEditor } = await import('./editor/createEditor')
     const editor = await createEditor(document.getElementById('editor-host')!)
@@ -454,6 +455,9 @@ async function boot() {
     await reveal()
     await nextFrame()
     releaseFullLoads()
+    if (overrides.recovered) {
+      ui.set({ message: '页面刚才意外中断，已自动恢复。中断前没保存的修改没能保留下来。' })
+    }
     await mark(markName)
 
     // Post-reveal housekeeping: drop recents whose files are gone.

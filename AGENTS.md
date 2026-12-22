@@ -15,6 +15,7 @@ Windows 11 本地 Markdown 阅读编辑器：Tauri 2（系统 WebView2）+ React
 - 冷启动：`node work/coldstart.mjs 7`（未入库）
 - 启动逐帧检查：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/startup-frames.ps1`，输出到 `work/startup-frames/`，确认第一帧就在最终位置且内容完整。
 - 真实窗口截图：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/real-shots.ps1`，输出到 `work/real-shots/`。会在屏幕上弹出几次窗口；MD Reader 正在运行时会拒绝执行。
+- WebView2 进程被冻住或退出时的表现：先用单独的应用标识构建（写一个内容为 `{"identifier":"local.mdreader.test"}` 的 json，`bun tauri build --no-bundle --config <该文件>`），把得到的 `app.exe` 另存一份，再运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/frozen-webview.ps1 -Exe <该 exe>`。单独的标识保证不碰正在使用的 MD Reader；测完要用正式标识重新构建一次。
 
 ## 调试用环境变量（不设置时无作用）
 
