@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
+import { focusShownDocument } from './focusDocument'
 
 export type DialogChoice = 'primary' | 'secondary' | 'cancel'
 
@@ -10,16 +11,44 @@ export interface ConfirmOptions {
   secondary: string
 }
 
+interface OpenDialog {
+  host: HTMLElement
+  cancel(): void
+}
+
+/** the topmost one last */
+const open: OpenDialog[] = []
+
+export const confirmDialogOpen = () => open.length > 0
+
+/** only the top dialog can be reached; the page is released with the last one */
+function updateInert() {
+  document.querySelectorAll<HTMLElement>('.mdr-shell').forEach((shell) => {
+    shell.inert = open.length > 0
+  })
+  open.forEach((d, i) => {
+    d.host.inert = i < open.length - 1
+  })
+}
+
+// Added when the page loads and so ahead of the listeners of the find bar and
+// the settings, which must not act on these keys behind a dialog.
+window.addEventListener(
+  'keydown',
+  (e) => {
+    if (open.length === 0 || (e.key !== 'Escape' && e.key !== 'F3')) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    if (e.key === 'Escape') open[open.length - 1].cancel()
+  },
+  true,
+)
+
 function Sheet(props: ConfirmOptions & { done: (c: DialogChoice) => void }) {
   const primaryRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     primaryRef.current?.focus()
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') props.done('cancel')
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [props])
+  }, [])
   return (
     <div className="mdr-dialog-backdrop">
       <div className="mdr-dialog" role="alertdialog" aria-modal="true" aria-label={props.title}>
@@ -51,17 +80,26 @@ export function confirmDialog(opts: ConfirmOptions): Promise<DialogChoice> {
     const host = document.createElement('div')
     document.body.appendChild(host)
     const root = createRoot(host)
-    const shell = document.querySelector('.mdr-shell')
-    if (shell instanceof HTMLElement) shell.inert = true
+    // inert takes the keyboard away from whatever has it now
+    const back = document.activeElement
     let finished = false
     const done = (choice: DialogChoice) => {
       if (finished) return
       finished = true
-      if (shell instanceof HTMLElement) shell.inert = false
+      open.splice(open.indexOf(self), 1)
       root.unmount()
       host.remove()
+      updateInert()
+      // the editor puts its own caret back, a plain focus() may lose it
+      if (back instanceof HTMLElement && !back.matches('.ProseMirror')) {
+        back.focus({ preventScroll: true })
+      }
+      focusShownDocument()
       resolve(choice)
     }
+    const self: OpenDialog = { host, cancel: () => done('cancel') }
+    open.push(self)
+    updateInert()
     root.render(<Sheet {...opts} done={done} />)
   })
 }

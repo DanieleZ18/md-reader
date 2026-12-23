@@ -1,7 +1,8 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import lightCss from '../themes/apple-light.css?inline'
-import darkCss from '../themes/apple-dark.css?inline'
-import paperCss from '../themes/paper.css?inline'
+// ?raw, not ?inline: the build minifies ?inline and drops the header comment
+import lightCss from '../themes/apple-light.css?raw'
+import darkCss from '../themes/apple-dark.css?raw'
+import paperCss from '../themes/paper.css?raw'
 import { checkTheme, type ThemeCheck } from '../lib/themeFile'
 
 export type Appearance = 'system' | 'light' | 'dark'
@@ -218,6 +219,9 @@ let fallbackReason: string | null = null
 let runtimeAppearance: Appearance | null = null // MDR_THEME override / tests
 let overrideFile: string | null = null // MDR_THEME=file:x.css
 let watchedBackend: ThemesBackend | null = null
+let applySeq = 0
+let applying: Promise<void> = Promise.resolve()
+let listSeq = 0
 const listeners = new Set<() => void>()
 
 let snap: ThemesSnapshot = {
@@ -292,7 +296,14 @@ async function entryForFile(id: string, mode: 'light' | 'dark'): Promise<ThemeEn
 
 // Builtin/listed themes apply synchronously (no IPC); only file: themes go
 // through read_theme, awaited before the window is revealed at startup.
-async function applySelected() {
+// The latest call wins, however long its theme takes to read; an earlier one
+// settles together with it.
+function applySelected(): Promise<void> {
+  applying = applyLatest(++applySeq)
+  return applying
+}
+
+async function applyLatest(seq: number): Promise<void> {
   const mode = resolvedAppearance(
     { ...settings, appearance: runtimeAppearance ?? settings.appearance },
     systemDark(),
@@ -306,6 +317,7 @@ async function applySelected() {
   let candidate: ThemeEntry | null
   if (id.startsWith('file:')) {
     candidate = await entryForFile(id, mode)
+    if (seq !== applySeq) return applying
   } else {
     candidate = entries.find((e) => e.id === id) ?? null
   }
@@ -346,6 +358,7 @@ function ensureWatch() {
 export async function refreshThemes(): Promise<ThemesSnapshot> {
   if (backend) {
     ensureWatch()
+    const seq = ++listSeq
     try {
       const files = await backend.listThemes()
       const user: ThemeEntry[] = files.map((f) => {
@@ -361,7 +374,8 @@ export async function refreshThemes(): Promise<ThemesSnapshot> {
           check,
         }
       })
-      entries = [...BUILTIN, ...user]
+      // a later listing may have come back first
+      if (seq === listSeq) entries = [...BUILTIN, ...user]
     } catch {
       // keep previous entries
     }
@@ -406,7 +420,11 @@ export function setSettings(patch: Partial<Settings>) {
     docWidth: patch.docWidth === undefined ? settings.docWidth : clampOrNull(patch.docWidth, DOC_WIDTH_RANGE),
   }
   saveSettings(storage, storageKey, settings)
-  void applySelected()
+  // Shown at once, without waiting for a theme file: a slider that still held
+  // the old value would count its next step from there.
+  if (overrideEl) overrideEl.textContent = overrideCss(settings)
+  emit()
+  if (patch.appearance ?? patch.lightTheme ?? patch.darkTheme) void applySelected()
 }
 
 export const themes = {
@@ -424,7 +442,7 @@ export const themes = {
   /** writes the current theme's css as a new file with " 副本" in @name */
   async duplicateCurrent(): Promise<string | null> {
     if (!backend) return null
-    const copy = current.css.replace(/@name\b[^\n]*/, (m) => `${m} 副本`)
+    const copy = current.css.replace(/@name\b[^\r\n*]*/, (m) => m.replace(/\s*$/, ' 副本$&'))
     const file = await backend.writeTheme(current.name, copy)
     await refreshThemes()
     return file

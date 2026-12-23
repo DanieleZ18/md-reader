@@ -10,3 +10,8 @@
 .mdr-editor-slot[hidden] {
   display: none;
 }
+
+/* the toolbar of a selection is there while the text has the keyboard */
+.mdr-editor-slot:not(:focus-within) .milkdown-toolbar {
+  display: none;
+}

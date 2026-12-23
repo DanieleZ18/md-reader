@@ -1,11 +1,15 @@
 mod files;
 mod page;
+mod place;
+#[cfg(windows)]
+mod shutdown;
 #[cfg(windows)]
 mod stuck;
 mod themes;
 mod watch;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::ipc::{InvokeBody, Request, Response};
@@ -26,6 +30,12 @@ const CLOSING_LIMIT: Duration = Duration::from_secs(5);
 /// How long a running instance may take to answer a new launch. Longer than
 /// CLOSING_LIMIT, so that one that is closing gets out of the way by itself.
 const ANSWER_PATIENCE: Duration = Duration::from_secs(7);
+/// Up to this age a running instance without a window is taken to be starting:
+/// with the memory used up, WebView2 takes many seconds to come up.
+const STARTING_LIMIT: Duration = Duration::from_secs(30);
+/// How long an app and its WebView2 may take to close;
+/// normally it is a quarter of a second.
+const LEFTOVER_PATIENCE: Duration = Duration::from_secs(4);
 
 /// Runs disk work off the main thread. A command without `async` runs on the
 /// main thread and holds up the window and every other command for as long
@@ -120,9 +130,10 @@ async fn list_markdown_tree(
         .await
 }
 
-// watch_file and unwatch_file stay on the main thread on purpose: they are
-// quick, and running in arrival order is what makes "close, then reopen the
-// same file" end with the file watched.
+// watch_file and unwatch_file stay on the main thread on purpose: running in
+// arrival order is what makes "close, then reopen the same file" end with the
+// file watched. They only queue the work, and the watcher's own thread does it,
+// because that can wait for a drive.
 #[tauri::command]
 fn watch_file(app: AppHandle, state: State<'_, WatchState>, path: String) -> Result<(), String> {
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
@@ -143,20 +154,18 @@ fn watch_file(app: AppHandle, state: State<'_, WatchState>, path: String) -> Res
         .map_err(|e| e.to_string())?;
         *guard = Some(watcher);
     }
-    guard
-        .as_mut()
-        .unwrap()
-        .watch(Path::new(&path))
-        .map_err(|e| e.to_string())
+    if let Some(watcher) = &*guard {
+        watcher.watch(Path::new(&path));
+    }
+    Ok(())
 }
 
 #[tauri::command]
 fn unwatch_file(state: State<'_, WatchState>, path: String) -> Result<(), String> {
-    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
-    match guard.as_mut() {
-        Some(w) => w.unwatch(Path::new(&path)).map_err(|e| e.to_string()),
-        None => Ok(()),
+    if let Some(watcher) = &*state.0.lock().map_err(|e| e.to_string())? {
+        watcher.unwatch(Path::new(&path));
     }
+    Ok(())
 }
 
 #[tauri::command]
@@ -234,6 +243,7 @@ struct UiOverrides {
     sidebar: Option<String>,
     session_key: Option<String>,
     recovered: bool,
+    session: Option<String>,
 }
 
 /// The first thing a page asks for, which also tells that it runs.
@@ -254,7 +264,45 @@ fn ui_overrides(page: State<'_, page::Page>) -> UiOverrides {
         session_key: std::env::var("MDR_SESSION_KEY").ok().filter(|s| !s.is_empty()),
         // this page takes the place of one whose process ended
         recovered: page.start(Instant::now()),
+        session: page.session(),
     }
+}
+
+#[tauri::command]
+fn keep_session(page: State<'_, page::Page>, session: String) {
+    page.keep_session(session);
+}
+
+/// The page tells it beforehand: at shutdown there is no time to ask.
+#[tauri::command]
+fn set_unsaved(app: AppHandle, page: State<'_, page::Page>, unsaved: bool) {
+    page.set_unsaved(unsaved);
+    #[cfg(windows)]
+    if !unsaved {
+        shutdown::settled(&app);
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+/// Asks our own window what Windows asks at sign-out, minimized if so wished.
+#[cfg(windows)]
+#[tauri::command]
+async fn selftest_end_session(
+    app: AppHandle,
+    minimize: bool,
+) -> Result<Option<shutdown::Reply>, String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    selftest_path().ok_or("MDR_SELFTEST is not set")?;
+    let window = app.get_webview_window("main").ok_or("no window")?;
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    off_main(move || {
+        if minimize {
+            unsafe { ShowWindow(hwnd as _, SW_SHOWMINNOACTIVE) };
+        }
+        shutdown::ask(hwnd)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -322,17 +370,14 @@ fn percent_decode(s: &str) -> Result<String, &'static str> {
     String::from_utf8(out).map_err(|_| "path is not valid UTF-8")
 }
 
+/// The files that the user asked for, going by their names alone. The disk is not
+/// asked: a drive that is gone takes many seconds to say so, and nothing may wait
+/// for it here. The page tells which ones cannot be opened.
 fn markdown_arg_paths(args: impl Iterator<Item = String>, cwd: &Path) -> Vec<String> {
-    args.filter_map(|arg| {
-        let p = PathBuf::from(&arg);
-        let p = if p.is_absolute() { p } else { cwd.join(p) };
-        if p.is_file() && files::is_markdown_path(&p) {
-            Some(p.to_string_lossy().into_owned())
-        } else {
-            None
-        }
-    })
-    .collect()
+    args.map(|arg| cwd.join(arg)) // an absolute path stays as it is
+        .filter(|p| files::is_markdown_path(p))
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 fn collect_startup_paths() -> Vec<String> {
@@ -498,29 +543,44 @@ fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 // MDR_NO_FOCUS=1 makes every reveal path show the window without activating
 // it, so automated runs (screenshots, startup-frame captures) can never steal
 // the user's foreground window.
+fn no_focus() -> bool {
+    std::env::var("MDR_NO_FOCUS").as_deref() == Ok("1")
+}
+
+/// Whether the user has asked for the window while it was still starting.
+static ASKED_FOR: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window becomes the active one when it first shows. Otherwise it
+/// must not be that even for a moment: what the user types elsewhere would get
+/// lost, and an input method would drop the word it is composing.
+fn may_come_forward() -> bool {
+    !no_focus() && (page::may_take_focus() || ASKED_FOR.load(Ordering::Relaxed))
+}
+
+#[cfg(windows)]
+fn is_in_front(win: &tauri::WebviewWindow) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    win.hwnd()
+        .is_ok_and(|h| h.0 as isize == unsafe { GetForegroundWindow() } as isize)
+}
+
+/// Shows the window for the first time. Once it is shown this does nothing: a
+/// page that is loaded again, or a start that takes longer than the safety net
+/// waits, must not take the keyboard from what the user does meanwhile.
 fn reveal_main(app: &tauri::AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
+    if !awaiting_first_reveal(&win) {
+        return;
+    }
     #[cfg(windows)]
     {
         restore_window_style(&win);
-        if std::env::var("MDR_NO_FOCUS").as_deref() == Ok("1") {
-            use windows_sys::Win32::UI::WindowsAndMessaging::*;
-            if let Ok(hwnd) = win.hwnd() {
-                unsafe {
-                    // A deferred maximize needs SW_SHOWMAXIMIZED; it activates
-                    // the window, which MDR_NO_FOCUS cannot avoid here.
-                    ShowWindow(
-                        hwnd.0 as _,
-                        if win.is_maximized().unwrap_or(false) {
-                            SW_SHOWMAXIMIZED
-                        } else {
-                            SW_SHOWNA
-                        },
-                    );
-                }
-            }
+        if !may_come_forward() && !is_in_front(&win) {
+            // On the screen since `setup`, only transparent until now. tao can
+            // show a window in no other way than by making it the active one,
+            // so it hears of this one later, see `turned_to`.
             return;
         }
     }
@@ -528,9 +588,69 @@ fn reveal_main(app: &tauri::AppHandle) {
     let _ = win.set_focus();
 }
 
+/// The user has turned to the window. If it was shown behind others, tao still
+/// takes it for hidden, and would hide it when it is maximized for example.
+fn turned_to(window: &tauri::Window) {
+    let revealed = window
+        .get_webview_window(window.label())
+        .is_some_and(|win| !awaiting_first_reveal(&win));
+    if revealed {
+        let _ = window.show();
+    }
+}
+
+/// Shows a window maximized without making it the active one. To maximize it
+/// always does that; to bring back one that was maximized before it was
+/// minimized does not.
+#[cfg(windows)]
+unsafe fn show_maximized_behind(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let mut place: WINDOWPLACEMENT = std::mem::zeroed();
+        place.length = size_of::<WINDOWPLACEMENT>() as u32;
+        GetWindowPlacement(hwnd, &mut place);
+        place.showCmd = SW_SHOWMINNOACTIVE as u32;
+        place.flags = WPF_RESTORETOMAXIMIZED;
+        SetWindowPlacement(hwnd, &place);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
+
 #[tauri::command]
 fn reveal_window(app: tauri::AppHandle) {
     reveal_main(&app);
+}
+
+/// Puts the window in front of the user, out of the taskbar if need be. One
+/// that is still booting shows itself once its first frame is painted; bringing
+/// it forward now would flash it empty.
+#[tauri::command]
+fn come_forward(app: tauri::AppHandle) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    if awaiting_first_reveal(&win) {
+        ASKED_FOR.store(true, Ordering::Relaxed);
+        return;
+    }
+    #[cfg(windows)]
+    if no_focus() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe {
+                if IsIconic(hwnd.0 as _) != 0 {
+                    ShowWindow(hwnd.0 as _, SW_SHOWNOACTIVATE);
+                }
+            }
+        }
+        return;
+    }
+    // in this order: the first hides a window that tao takes for hidden, see
+    // `turned_to`; shown while minimized, that one would never come back; and a
+    // minimized one does not take the focus
+    let _ = win.unminimize();
+    let _ = win.show();
+    let _ = win.set_focus();
 }
 
 #[tauri::command]
@@ -562,6 +682,27 @@ fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
     StateFlags::all() & !StateFlags::VISIBLE
 }
 
+/// Test harnesses must never read or clobber the user's window state:
+/// MDR_SESSION_KEY=<name> switches to a per-name file (including "off").
+fn window_state_file() -> String {
+    match std::env::var("MDR_SESSION_KEY") {
+        Ok(key) if !key.is_empty() => {
+            let safe: String = key
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            format!(".window-state.{}.json", safe)
+        }
+        _ => tauri_plugin_window_state::DEFAULT_FILENAME.to_string(),
+    }
+}
+
 #[cfg(windows)]
 fn ask_to_end_stuck_instance() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -575,15 +716,33 @@ fn ask_to_end_stuck_instance() -> bool {
 }
 
 pub fn run(start: Instant) {
-    let context = tauri::generate_context!();
+    page::take_over();
+    let mut context = tauri::generate_context!();
+    if !may_come_forward() {
+        // WebView2 would take the keyboard as soon as it exists, while the
+        // window cannot even be seen yet
+        for window in &mut context.config_mut().app.windows {
+            window.focus = false;
+        }
+    }
     // before anything else: the single-instance plugin would hand our files to
     // an instance that no longer answers, and quit without a word
     #[cfg(windows)]
     {
         let id = &context.config().identifier;
-        let launch = stuck::clear_stuck_instance(id, ANSWER_PATIENCE, ask_to_end_stuck_instance);
+        let launch = stuck::clear_stuck_instance(
+            id,
+            ANSWER_PATIENCE,
+            STARTING_LIMIT,
+            ask_to_end_stuck_instance,
+        );
         if launch == stuck::Launch::Stop {
             return;
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            // where Tauri and wry put WebView2's data
+            let folder = Path::new(&local).join(id).join("EBWebView");
+            stuck::clear_leftover_webview(id, &folder, LEFTOVER_PATIENCE);
         }
     }
     let startup = collect_startup_paths();
@@ -600,45 +759,20 @@ pub fn run(start: Instant) {
                 }
                 let _ = app.emit("open-paths", ());
             }
-            // A window that is still booting shows itself once its first
-            // frame is painted; bringing it forward now would flash it empty.
-            if let Some(win) = app.get_webview_window("main") {
-                if !awaiting_first_reveal(&win) {
-                    reveal_main(app);
-                    let _ = win.unminimize();
-                }
-            }
+            come_forward(app.clone());
         }))
         .plugin(navigation_guard())
+        .plugin(place::plugin(window_state_file()))
         // The window starts hidden (tauri.conf.json `visible: false`) and the
         // frontend shows it once the first content frame is committed. VISIBLE
         // is dropped from the saved flags so restore_state never calls `show`
         // itself; a stale `visible: true` from an older state file is ignored.
-        .plugin({
-            // Test harnesses must never read or clobber the user's window
-            // state: MDR_SESSION_KEY=<name> switches to a per-name file
-            // (including "off").
-            let filename = match std::env::var("MDR_SESSION_KEY") {
-                Ok(key) if !key.is_empty() => {
-                    let safe: String = key
-                        .chars()
-                        .map(|c| {
-                            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                                c
-                            } else {
-                                '_'
-                            }
-                        })
-                        .collect();
-                    format!(".window-state.{}.json", safe)
-                }
-                _ => tauri_plugin_window_state::DEFAULT_FILENAME.to_string(),
-            };
+        .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(window_state_flags())
-                .with_filename(filename)
-                .build()
-        })
+                .with_filename(window_state_file())
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .manage(PerfStart(start))
         .manage(PendingPaths(Mutex::new(startup)))
@@ -646,7 +780,11 @@ pub fn run(start: Instant) {
         .manage(ThemesWatchState(Mutex::new(None)))
         .manage(page::Page::new())
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { .. } => page::close_requested(window),
+            tauri::WindowEvent::CloseRequested { .. } => {
+                #[cfg(windows)]
+                place::close_requested(window);
+                page::close_requested(window);
+            }
             // comes before WebView2 is closed, which is where it can hang
             tauri::WindowEvent::Destroyed => {
                 window.state::<page::Page>().close();
@@ -655,6 +793,7 @@ pub fn run(start: Instant) {
                     guard.closing(CLOSING_LIMIT);
                 }
             }
+            tauri::WindowEvent::Focused(true) => turned_to(window),
             _ => {}
         })
         .setup(move |app| {
@@ -663,6 +802,10 @@ pub fn run(start: Instant) {
                 page::watch(&win);
                 if let Ok(hwnd) = win.hwnd() {
                     app.manage(stuck::Guard::new(hwnd.0 as _, FROZEN_PATIENCE));
+                    let handle = app.handle().clone();
+                    shutdown::watch(hwnd.0 as _, move || {
+                        handle.state::<page::Page>().has_unsaved()
+                    });
                 }
             }
             // Show the window at 0% alpha so the compositor paints while the
@@ -684,14 +827,16 @@ pub fn run(start: Instant) {
                             ex | (WS_EX_LAYERED | WS_EX_TRANSPARENT) as i32,
                         );
                         SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
-                        // SW_SHOWMAXIMIZED activates the window — acceptable
-                        // here because the window is still fully transparent.
-                        let cmd = if win.is_maximized().unwrap_or(false) {
-                            SW_SHOWMAXIMIZED
+                        if !win.is_maximized().unwrap_or(false) {
+                            ShowWindow(h, SW_SHOWNA);
                         } else {
-                            SW_SHOWNA
-                        };
-                        ShowWindow(h, cmd);
+                            place::note_normal_place(h);
+                            if may_come_forward() {
+                                ShowWindow(h, SW_SHOWMAXIMIZED);
+                            } else {
+                                show_maximized_behind(h);
+                            }
+                        }
                     }
                 }
             }
@@ -711,11 +856,7 @@ pub fn run(start: Instant) {
             let app = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(3));
-                if let Some(win) = app.get_webview_window("main") {
-                    if awaiting_first_reveal(&win) {
-                        reveal_main(&app);
-                    }
-                }
+                reveal_main(&app);
             });
             Ok(())
         })
@@ -737,14 +878,26 @@ pub fn run(start: Instant) {
             take_startup_paths,
             perf_mark,
             selftest_path,
+            #[cfg(windows)]
+            selftest_end_session,
             selftest_report,
             ui_overrides,
+            set_unsaved,
+            keep_session,
             disable_browser_accelerator_keys,
             browser_accelerators_enabled,
             reveal_window,
+            come_forward,
         ])
-        .run(context)
-        .expect("error while running tauri application");
+        .build(context)
+        .expect("error while running tauri application")
+        .run(|_app, event| {
+            // the window-state plugin has written its file just before
+            #[cfg(windows)]
+            if let tauri::RunEvent::Exit = event {
+                place::saved(_app);
+            }
+        });
 }
 
 #[cfg(test)]
@@ -797,6 +950,22 @@ mod tests {
         assert!(!navigation_allowed(&url("https://example.com/"), Some(&dev)));
         assert!(!navigation_allowed(&url("http://localhost:5173/?x=1"), Some(&dev)));
         assert!(!navigation_allowed(&url("http://user@localhost:5173/"), Some(&dev)));
+    }
+
+    /// One that is not there is passed on too, so that the user is told.
+    #[test]
+    fn arguments_count_by_their_name_only() {
+        let args = [
+            r"Z:\gone\today.md",
+            "note.MARKDOWN",
+            r"\\nas\docs\n.md",
+            "--flag",
+            "picture.png",
+        ];
+        assert_eq!(
+            markdown_arg_paths(args.map(String::from).into_iter(), Path::new(r"C:\notes")),
+            [r"Z:\gone\today.md", r"C:\notes\note.MARKDOWN", r"\\nas\docs\n.md"]
+        );
     }
 
     #[test]

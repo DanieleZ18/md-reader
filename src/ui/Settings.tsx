@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   DOC_WIDTH_RANGE,
   FONT_SIZE_RANGE,
@@ -10,6 +10,7 @@ import {
   type ThemeEntry,
 } from '../state/themes'
 import { toggleSettings, ui } from '../state/ui'
+import { focusBack } from './focusDocument'
 
 const cssVar = (css: string, name: string): string => {
   const m = css.match(new RegExp(`${name}\\s*:\\s*([^;]+)`))
@@ -120,24 +121,51 @@ function SliderRow(props: {
   )
 }
 
+const intoView = (el: HTMLElement | null) => el?.scrollIntoView({ block: 'nearest' })
+
 export function Settings() {
   const snap = useSyncExternalStore(themes.subscribe, themes.get)
+  const panelRef = useRef<HTMLDivElement>(null)
+  // read while rendering: once this is on screen the page behind is inert and
+  // has already lost the focus
+  const [before] = useState(() => document.activeElement)
   useEffect(() => {
     void refreshThemes()
+    const panel = panelRef.current
+    if (!panel) return
+    panel.focus({ preventScroll: true })
     const onKey = (e: KeyboardEvent) => {
+      // a question on top of the panel gets the keys
+      if (panel.closest('[inert]')) return
       if (e.key === 'Escape') {
         e.stopPropagation()
         toggleSettings()
+      } else if (e.key === 'Tab') {
+        const stops = [...panel.querySelectorAll<HTMLElement>('button:enabled, input:enabled')]
+        const at = stops.indexOf(document.activeElement as HTMLElement)
+        if (at === -1 || at === (e.shiftKey ? 0 : stops.length - 1)) {
+          e.preventDefault()
+          stops[e.shiftKey ? stops.length - 1 : 0].focus()
+        }
       }
     }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [])
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      // back to the field that was being typed in, otherwise to the document
+      focusBack(before)
+    }
+  }, [before])
 
-  const duplicate = () => {
-    void themes.duplicateCurrent().then((file) => {
-      if (file) ui.set({ message: `已复制为新主题：${file}` })
-    })
+  // told inside the panel, which covers the banner of a small window
+  const [error, setError] = useState('')
+  const attempt = (what: string, run: () => Promise<void>) => {
+    setError('')
+    run().catch((e) => setError(`${what}失败：${e instanceof Error ? e.message : e}`))
+  }
+  const duplicate = async () => {
+    const file = await themes.duplicateCurrent()
+    if (file) ui.set({ message: `已复制为新主题：${file}` })
   }
 
   return (
@@ -147,7 +175,14 @@ export function Settings() {
         if (e.target === e.currentTarget) toggleSettings()
       }}
     >
-      <div className="mdr-dialog mdr-settings" role="dialog" aria-modal="true" aria-label="设置">
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        className="mdr-dialog mdr-settings"
+        role="dialog"
+        aria-modal="true"
+        aria-label="设置"
+      >
         <div className="mdr-dialog-title">设置</div>
         <div className="mdr-settings-group">
           <div className="mdr-settings-label">外观</div>
@@ -194,14 +229,23 @@ export function Settings() {
           <button
             type="button"
             className="mdr-dialog-btn secondary"
-            onClick={() => void themes.openDir()}
+            onClick={() => attempt('打开主题文件夹', themes.openDir)}
           >
             打开主题文件夹
           </button>
-          <button type="button" className="mdr-dialog-btn secondary" onClick={duplicate}>
+          <button
+            type="button"
+            className="mdr-dialog-btn secondary"
+            onClick={() => attempt('复制主题', duplicate)}
+          >
             复制为新主题
           </button>
         </div>
+        {error ? (
+          <div className="mdr-settings-error" role="alert" ref={intoView}>
+            {error}
+          </div>
+        ) : null}
       </div>
     </div>
   )

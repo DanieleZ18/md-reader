@@ -75,6 +75,23 @@ describe('resolveDocPath', () => {
   test('unc absolute path', () => {
     expect(resolveDocPath(DOC, '//share/dir/pic.png')).toBe('\\\\share\\dir\\pic.png')
   })
+  test('a document on a network or WSL path keeps the leading backslashes', () => {
+    const nas = '\\\\nas\\share\\docs\\a.md'
+    expect(resolveDocPath(nas, 'b.md')).toBe('\\\\nas\\share\\docs\\b.md')
+    expect(resolveDocPath(nas, '../b.md')).toBe('\\\\nas\\share\\b.md')
+    // the share itself is the top
+    expect(resolveDocPath(nas, '../../b.md')).toBeNull()
+    expect(resolveDocPath('\\\\wsl.localhost\\Ubuntu\\home\\a.md', 'img/x.png')).toBe(
+      '\\\\wsl.localhost\\Ubuntu\\home\\img\\x.png',
+    )
+  })
+  test('one file has one path, whichever way .. is written', () => {
+    const up = 'D:\\notes\\b.md'
+    expect(resolveDocPath(DOC, '../b.md')).toBe(up)
+    expect(resolveDocPath(DOC, '..\\b.md')).toBe(up)
+    expect(resolveDocPath(DOC, 'D:/notes/sub/../b.md')).toBe(up)
+    expect(resolveDocPath('D:\\a.md', 'b.md')).toBe('D:\\b.md')
+  })
   test('scheme-looking input returns null', () => {
     expect(resolveDocPath(DOC, 'file:///etc/passwd')).toBeNull()
   })

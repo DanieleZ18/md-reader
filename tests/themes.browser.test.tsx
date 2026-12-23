@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from 'vitest'
+import { page, userEvent } from 'vitest/browser'
 import { mountApp } from './mountApp'
 import showcaseMd from './fixtures/showcase.md?raw'
 import { TextSelection } from 'prosemirror-state'
@@ -77,13 +78,14 @@ describe('bundled themes and template', () => {
   }
 })
 
-function fakeBackend(initial: { name: string; css: string }[]) {
+function fakeBackend(initial: { name: string; css: string }[], readMs = 0) {
   const files = [...initial]
   let changed: () => void = () => {}
   const backend: ThemesBackend = {
     listThemes: async () => files.map((f) => ({ file: f.name, css: f.css })),
     readTheme: async (file) => {
       const t = files.find((f) => f.name === file)
+      if (readMs > 0) await sleep(readMs)
       if (!t) throw new Error('no such file')
       return t.css
     },
@@ -207,6 +209,38 @@ describe('settings panel', () => {
     expect(ok?.disabled).toBe(false)
   })
 
+  test('a copy or a folder that fails is told inside the panel, in the smallest window too', async () => {
+    const { backend } = fakeBackend([])
+    backend.writeTheme = async () => {
+      throw new Error('磁盘已满')
+    }
+    backend.openThemesDir = async () => {
+      throw '没有权限'
+    }
+    document.body.innerHTML = ''
+    await mountApp({ markdown: 'x\n' })
+    await initThemes({ sessionKey: 't5', backend })
+    await page.viewport(640, 400)
+    toggleSettings()
+    const button = (label: string) =>
+      [...document.querySelectorAll<HTMLElement>('.mdr-settings button')].find((b) => b.textContent === label)!
+    await waitFor(() => button('复制为新主题') !== undefined)
+    for (const [label, reason] of [
+      ['复制为新主题', '磁盘已满'],
+      ['打开主题文件夹', '没有权限'],
+    ]) {
+      await userEvent.click(button(label))
+      const line = () => document.querySelector('.mdr-settings-error')
+      await waitFor(() => line()?.textContent?.includes(reason) === true)
+      const at = line()!.getBoundingClientRect()
+      const panel = document.querySelector('.mdr-settings')!.getBoundingClientRect()
+      expect(at.top).toBeGreaterThan(panel.top)
+      expect(at.bottom).toBeLessThanOrEqual(panel.bottom)
+    }
+    toggleSettings()
+    await page.viewport(1000, 720)
+  })
+
   test('themes-changed swaps css without losing selection or focus', async () => {
     const { backend, files, fireChanged } = fakeBackend([
       { name: 'mine.css', css: good('Mine', 'light', '#123456') },
@@ -228,5 +262,55 @@ describe('settings panel', () => {
     expect(view.state.selection.toJSON()).toEqual(selBefore)
     expect(view.hasFocus()).toBe(true)
     expect(themes.get().currentId).toBe('file:mine.css')
+  })
+})
+
+describe('themes that take a moment to read', () => {
+  const slow = async (key: string) => {
+    localStorage.clear()
+    const { backend } = fakeBackend(
+      [
+        { name: 'day.css', css: good('Day', 'light', '#00aa00') },
+        { name: 'night.css', css: good('Night', 'dark', '#00aa00') },
+      ],
+      60,
+    )
+    await mountApp({ markdown: 'x\n' })
+    await initThemes({ sessionKey: key, backend })
+    setSettings({ appearance: 'light', lightTheme: 'file:day.css', darkTheme: 'file:night.css', fontSize: 14 })
+    await waitFor(() => themes.get().currentId === 'file:day.css')
+  }
+
+  test('every step of the font size slider counts', async () => {
+    await slow('s1')
+    ui.set({ settingsOpen: true })
+    await waitFor(() => document.querySelector('.mdr-slider') !== null)
+    await sleep(200)
+    document.querySelector<HTMLInputElement>('.mdr-slider')!.focus()
+    await userEvent.keyboard('{ArrowRight}{ArrowRight}{ArrowRight}{ArrowRight}{ArrowRight}')
+    await sleep(200)
+    expect(themes.get().settings.fontSize).toBe(19)
+    expect(getComputedStyle(document.documentElement).getPropertyValue('--mdr-font-size').trim()).toBe('19px')
+    ui.set({ settingsOpen: false })
+  })
+
+  test('the last choice wins over one that is still being read', async () => {
+    await slow('s2')
+    setSettings({ appearance: 'dark' })
+    await sleep(10)
+    setSettings({ appearance: 'light', lightTheme: 'builtin:paper' })
+    await sleep(200)
+    expect(themes.get().currentId).toBe('builtin:paper')
+    expect(document.documentElement.dataset.mdrMode).toBe('light')
+  })
+
+  test('starting up waits for the theme that is in force at the end', async () => {
+    await slow('s3')
+    applyTheme('light')
+    const started = initThemes({ sessionKey: 's3' })
+    await sleep(10)
+    setSettings({ appearance: 'dark' })
+    await started
+    expect(themes.get().currentId).toBe('file:night.css')
   })
 })

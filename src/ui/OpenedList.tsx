@@ -1,5 +1,7 @@
+import { tellingFolder, tellingName } from '../lib/paths'
 import { ui, useDocuments } from '../state/ui'
 import { closeDoc } from './actions'
+import { focusOnceReady } from './focusDocument'
 
 export function DocIcon() {
   return (
@@ -25,30 +27,38 @@ export function OpenedList() {
       {docs.length === 0 ? (
         <div className="mdr-opened-empty">还没有打开的文件</div>
       ) : (
-        docs.map((d) => (
-          <div
-            key={d.id}
-            className={d.id === currentId ? 'mdr-row current' : 'mdr-row'}
-            onClick={() => store?.activate(d.id)}
-          >
-            <DocIcon />
-            <span className="name">{d.name}</span>
-            <span className={d.dirty ? 'mdr-row-dot' : 'mdr-row-dot hidden'} aria-hidden="true" />
-            <button
-              type="button"
-              className="mdr-row-close"
-              aria-label={`关闭 ${d.name}`}
-              onClick={(e) => {
-                e.stopPropagation()
-                void closeDoc(d)
+        docs.map((d) => {
+          const folder = tellingFolder(d, docs)
+          return (
+            <div
+              key={d.id}
+              className={d.id === currentId ? 'mdr-row current' : 'mdr-row'}
+              title={d.path ?? undefined}
+              onClick={() => {
+                store?.activate(d.id)
+                void focusOnceReady(d.id)
               }}
             >
-              <span className="mdr-icon" aria-hidden="true">
-                {'\uE8BB'}
-              </span>
-            </button>
-          </div>
-        ))
+              <DocIcon />
+              <span className="name">{d.name}</span>
+              {folder ? <span className="mdr-row-dir">{folder}</span> : null}
+              <span className={d.dirty ? 'mdr-row-dot' : 'mdr-row-dot hidden'} aria-hidden="true" />
+              <button
+                type="button"
+                className="mdr-row-close"
+                aria-label={`关闭 ${tellingName(d, docs)}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void closeDoc(d)
+                }}
+              >
+                <span className="mdr-icon" aria-hidden="true">
+                  {'\uE8BB'}
+                </span>
+              </button>
+            </div>
+          )
+        })
       )}
     </>
   )

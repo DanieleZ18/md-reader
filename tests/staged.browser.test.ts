@@ -142,11 +142,24 @@ describe('staged open', () => {
     editor.close('x')
   })
 
-  test('8: scroll position survives the head to full swap', async () => {
+  test('8: the text at the top survives the head to full swap', async () => {
+    const top = () => {
+      const edge = scrollWrap.getBoundingClientRect().top
+      const el = [...editor.view().dom.children].find((x) => x.getBoundingClientRect().bottom > edge + 1)!
+      return { text: el.textContent, y: Math.round(el.getBoundingClientRect().top - edge) }
+    }
+    const settled = () => new Promise((r) => setTimeout(r, 100))
+    const release = editor.holdFullLoads()
     editor.open('scroll-doc', md)
     scrollWrap.scrollTop = 400
+    await settled()
+    const before = top()
+    release()
     await editor.ready('scroll-doc')
-    expect(Math.abs(scrollWrap.scrollTop - 400)).toBeLessThanOrEqual(2)
+    await settled()
+    expect(scrollWrap.scrollTop).toBeGreaterThan(0)
+    expect(top().text).toBe(before.text)
+    expect(Math.abs(top().y - before.y)).toBeLessThanOrEqual(1)
     scrollWrap.scrollTop = 0
     editor.close('scroll-doc')
   })

@@ -2,7 +2,8 @@ import { useEffect } from 'react'
 import { ui, useDocuments, useWorkspace } from '../state/ui'
 import { baseName, pathKey } from '../lib/paths'
 import type { WorkspaceSnapshot } from '../state/workspace'
-import { openFolderViaDialog, reportOpenResult } from './actions'
+import { openFiles, openFolderViaDialog } from './actions'
+import { focusOnceReady, inputsSoFar } from './focusDocument'
 import { DocIcon } from './OpenedList'
 
 function DirRows(props: {
@@ -35,7 +36,6 @@ function DirRows(props: {
       </div>
     )
   }
-  const store = ui.get().store
   return (
     <>
       {entries.map((e) => {
@@ -74,9 +74,7 @@ function DirRows(props: {
             key={e.path}
             className={current ? 'mdr-row current' : 'mdr-row'}
             style={{ paddingLeft: indent }}
-            onClick={() => {
-              void store?.open(e.path).then(reportOpenResult)
-            }}
+            onClick={() => void openRow(e.path)}
           >
             <DocIcon />
             <span className="name">{e.name}</span>
@@ -85,6 +83,12 @@ function DirRows(props: {
       })}
     </>
   )
+}
+
+async function openRow(path: string) {
+  const since = inputsSoFar()
+  const [doc] = await openFiles([path])
+  if (doc) void focusOnceReady(doc.id, since)
 }
 
 export function FileTree() {

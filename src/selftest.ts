@@ -1,5 +1,8 @@
+import { invoke } from '@tauri-apps/api/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { EditorHandle } from './editor/createEditor'
 import { splitBlocks } from './lib/sourceMap'
+import type { DocumentStore } from './state/documents'
 
 const M = '⟦X⟧'
 
@@ -42,4 +45,59 @@ export function insertMarkerSelftest(editor: EditorHandle): void {
     return true
   })
   view.dispatch(view.state.tr.insertText(M, Math.max(0, target)))
+}
+
+/**
+ * Shutdown. With unsaved text Windows is told to wait, and the question comes
+ * up, once, in a window that is no longer minimized. Without unsaved text
+ * nothing stands in the way. Our own window is asked, nothing really ends.
+ */
+export async function endSessionSelftest(
+  store: DocumentStore,
+  editor: EditorHandle,
+): Promise<{ pass: boolean; detail: string }> {
+  interface Reply {
+    agrees: boolean
+    reason: string
+  }
+  const ask = (minimize: boolean) => invoke<Reply | null>('selftest_end_session', { minimize })
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const dialogs = () => document.querySelectorAll('.mdr-dialog')
+
+  const doc = store.newUntitled()
+  await store.ready(doc.id)
+  const view = editor.view()
+  view.dispatch(view.state.tr.insertText('x', 1))
+  await pause(300)
+  const first = await ask(true)
+  const second = await ask(false)
+  await pause(1500)
+  const questions = dialogs().length
+  const minimized = await getCurrentWindow().isMinimized()
+  dialogs()[0]?.querySelector('button')?.click()
+  await pause(300)
+  const cancelled = dialogs().length === 0
+
+  store.close(doc.id)
+  await pause(300)
+  const clean = await ask(false)
+  await pause(500)
+  const quiet = dialogs().length === 0
+
+  const refused = (r: Reply | null) => r !== null && !r.agrees && r.reason !== ''
+  return {
+    pass:
+      refused(first) &&
+      refused(second) &&
+      questions === 1 &&
+      !minimized &&
+      cancelled &&
+      clean !== null &&
+      clean.agrees &&
+      clean.reason === '' &&
+      quiet,
+    detail:
+      `unsaved=${JSON.stringify([first, second])} questions=${questions} minimized=${minimized}` +
+      ` cancelled=${cancelled} clean=${JSON.stringify(clean)} quiet=${quiet}`,
+  }
 }

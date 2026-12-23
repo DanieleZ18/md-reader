@@ -88,19 +88,29 @@ describe('editor slots', () => {
     expect(scrollWrap.scrollHeight).toBeGreaterThan(scrollWrap.clientHeight)
     const mid = Math.floor((scrollWrap.scrollHeight - scrollWrap.clientHeight) / 2)
     scrollWrap.scrollTop = mid
-    await frame()
-    const saved = scrollWrap.scrollTop
-    expect(saved).toBeGreaterThan(0)
+    await sleep(200)
+    // Not the offset: blocks that are out of sight have an estimated height, and
+    // a document that was hidden is estimated anew.
+    const atTop = () => {
+      const edge = scrollWrap.getBoundingClientRect().top
+      const el = [...editor.view().dom.children].find((e) => e.getBoundingClientRect().bottom > edge + 1)!
+      return { text: el.textContent, y: Math.round(el.getBoundingClientRect().top - edge) }
+    }
+    const seen = atTop()
+    expect(seen.text).toContain('section_')
 
     editor.open('short', '# short\n\n一段。\n')
     await frame()
     expect(scrollWrap.scrollTop).toBe(0)
 
+    // right at once and still right when the page has settled
     editor.switchTo('tall')
-    expect(Math.abs(scrollWrap.scrollTop - saved)).toBeLessThanOrEqual(1)
+    expect(atTop()).toEqual(seen)
+    await sleep(200)
+    expect(atTop()).toEqual(seen)
     editor.switchTo('short')
     editor.switchTo('tall')
-    expect(Math.abs(scrollWrap.scrollTop - saved)).toBeLessThanOrEqual(1)
+    expect(atTop()).toEqual(seen)
   })
 
   test('3: more docs than slots — content, modified, dirty, save round-trip', async () => {

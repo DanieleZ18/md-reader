@@ -1,7 +1,10 @@
+import { build } from 'vite'
 import { describe, expect, test } from 'vitest'
-import type { ThemeEntry } from './themes'
+import { checkTheme } from '../lib/themeFile'
+import type { ThemeEntry, ThemesBackend } from './themes'
 import {
   DEFAULT_SETTINGS,
+  initThemes,
   loadSettings,
   overrideCss,
   pickEntry,
@@ -9,6 +12,7 @@ import {
   resolvedAppearance,
   saveSettings,
   settingsStorageKey,
+  themes,
 } from './themes'
 
 const entry = (id: string, mode: 'light' | 'dark', ok = true): ThemeEntry => ({
@@ -119,3 +123,49 @@ describe('settings persistence', () => {
     expect(s.appearance).toBe('system')
   })
 })
+
+describe('copying a theme', () => {
+  const copyOf = async (css: string) => {
+    let written = ''
+    const backend: ThemesBackend = {
+      listThemes: async () => [],
+      readTheme: async () => css,
+      writeTheme: async (_, text) => {
+        written = text
+        return 'copy.css'
+      },
+      openThemesDir: async () => {},
+      watchThemes: async () => {},
+      onThemesChanged: () => () => {},
+    }
+    await initThemes({ backend, themeOverride: 'file:mine.css' })
+    await themes.duplicateCurrent()
+    return checkTheme(written)
+  }
+  const named = { ok: true, meta: { name: '纸张 副本', author: 'T', mode: 'light' } }
+  test('the copy gets a name of its own, wherever the name stands in the header', async () => {
+    expect(await copyOf('/* @name 纸张\n   @author T\n   @mode light */\n:root{}')).toEqual(named)
+    expect(await copyOf('/* @name 纸张\r\n   @author T\r\n   @mode light */\r\n:root{}')).toEqual(named)
+    expect(await copyOf('/* @mode light\n   @author T\n   @name 纸张 */\n:root{}')).toEqual(named)
+  })
+})
+
+// Only a build shows this: it minifies css, and a theme without its header
+// comment is refused.
+test('the bundled themes are usable in the built app', async () => {
+  const result = await build({
+    configFile: false,
+    logLevel: 'silent',
+    build: { write: false, minify: true, lib: { entry: 'src/state/themes.ts', formats: ['es'] } },
+  })
+  const [bundle] = [result].flat() as { output: { code?: string }[] }[]
+  const code = bundle.output.find((o) => o.code)!.code!
+  const built = (await import(
+    /* @vite-ignore */ `data:text/javascript,${encodeURIComponent(code)}`
+  )) as typeof import('./themes')
+  expect(built.themes.get().entries.map((e) => [e.name, e.mode, e.check.ok])).toEqual([
+    ['Apple 浅色', 'light', true],
+    ['Apple 深色', 'dark', true],
+    ['纸张', 'light', true],
+  ])
+}, 60_000)

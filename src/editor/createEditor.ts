@@ -3,19 +3,27 @@ import {
   editorViewCtx,
   nodeViewCtx,
   parserCtx,
-  remarkStringifyOptionsCtx,
   serializerCtx,
 } from '@milkdown/kit/core'
 import { EditorState, Plugin, Selection } from 'prosemirror-state'
 import type { EditorView, NodeView } from 'prosemirror-view'
 import type { Node as PMNode } from 'prosemirror-model'
+import { redo, undo } from 'prosemirror-history'
+import { uploadPlugin } from '@milkdown/kit/plugin/upload'
+import { syncHeadingIdPlugin } from '@milkdown/kit/preset/commonmark'
 import { headPrefix } from '../lib/headPrefix'
 import '@milkdown/crepe/theme/common/style.css'
 import { cursorLineDown, cursorLineUp } from '@codemirror/commands'
 import { syntaxHighlighting } from '@codemirror/language'
-import { Prec } from '@codemirror/state'
-import { EditorView as CodeMirrorView, keymap } from '@codemirror/view'
+import { EditorState as CodeMirrorState, Prec, Transaction } from '@codemirror/state'
+import { EditorView as CodeMirrorView, keymap, ViewPlugin } from '@codemirror/view'
 import { classHighlighter } from '@lezer/highlight'
+import { codeViews } from './codeViews'
+import { closeFloating, focusCaret, keyboardIsFree, keyboardPlugin } from './keyboard'
+import { itemsAfterUndo, prepareLoaded } from './loadedDoc'
+import { docToMarkdown, setupMarkdown } from './markdown'
+import { followCaret, followTop, isAtStart, startOf, topBlock, type Top } from './place'
+import { setupTyping } from './typing'
 import './editor.css'
 
 export const STAGED_THRESHOLD = 16_000
@@ -40,6 +48,82 @@ const wrappedArrows = Prec.high(keymap.of([
   { key: 'ArrowDown', run: (view) => moveWithinWrap(view, true) },
 ]))
 
+// Crepe loads CodeMirror's complete set-up. Its panels (search, go to line,
+// problems) are in English and the app has a find bar of its own.
+const noPanels = Prec.highest(keymap.of(
+  ['Mod-f', 'F3', 'Mod-g', 'Mod-Alt-g', 'Mod-Shift-m'].map((key) => ({
+    key,
+    run: () => true,
+    shift: () => true,
+  })),
+))
+
+// The text of a code block belongs to the document, so the document alone
+// keeps the history and decides whether the block may be edited.
+const codeBlockExtensions = (docView: () => EditorView | undefined) => [
+  CodeMirrorView.lineWrapping,
+  wrappedArrows,
+  noPanels,
+  // CodeMirror's own history stays empty. It would also record the text of a
+  // reload or of the next document in this slot, and undo would bring the old
+  // text back as soon as the document has nothing left to undo.
+  CodeMirrorState.transactionExtender.of(() => ({
+    annotations: Transaction.addToHistory.of(false),
+  })),
+  // undo from the context menu
+  Prec.highest(CodeMirrorView.domEventHandlers({
+    beforeinput(e) {
+      const command = e.inputType === 'historyUndo' ? undo : e.inputType === 'historyRedo' ? redo : null
+      if (!command) return false
+      const view = docView()
+      if (view?.editable) command(view.state, view.dispatch)
+      return true
+    },
+  })),
+  // these go straight to the document, whether it is locked or not
+  Prec.highest(keymap.of(
+    ['Mod-z', 'Shift-Mod-z', 'Mod-y', 'Mod-Enter', 'Backspace'].map((key) => ({
+      key,
+      run: () => !docView()?.editable,
+    })),
+  )),
+  // Milkdown sets readOnly once, when it builds the block, so a block built
+  // while the document was loading would stay locked. Its change filter asks
+  // the document every time and is what blocks edits.
+  Prec.highest(CodeMirrorState.readOnly.of(false)),
+  ViewPlugin.define((view) => {
+    codeViews.set(view.dom, view)
+    return {}
+  }),
+]
+
+// The insert menu filters by label: the Latin hint is what /h1 or /table finds.
+const insertMenuTexts = {
+  textGroup: {
+    label: '文本',
+    text: { label: '正文 (text)' },
+    h1: { label: '标题 1 (h1)' },
+    h2: { label: '标题 2 (h2)' },
+    h3: { label: '标题 3 (h3)' },
+    h4: { label: '标题 4 (h4)' },
+    h5: { label: '标题 5 (h5)' },
+    h6: { label: '标题 6 (h6)' },
+    quote: { label: '引用 (quote)' },
+    divider: { label: '分隔线 (hr)' },
+  },
+  listGroup: {
+    label: '列表',
+    bulletList: { label: '无序列表 (ul)' },
+    orderedList: { label: '有序列表 (ol)' },
+    taskList: { label: '任务列表 (todo)' },
+  },
+  advancedGroup: {
+    label: '插入',
+    codeBlock: { label: '代码块 (code)' },
+    table: { label: '表格 (table)' },
+  },
+}
+
 export interface EditorHandle {
   open(id: string, markdown: string, opts?: { staged?: boolean }): void
   holdFullLoads(): () => void
@@ -60,6 +144,8 @@ export interface EditorHandle {
   setResolver(fn: (docId: string | null, url: string) => string): void
   /** Ctrl+click on a link: (docId, href) — the caller decides what to open */
   setLinkHandler(fn: (docId: string | null, href: string) => void): void
+  /** receives short messages for the user, e.g. why a paste was refused */
+  setNoticeHandler(fn: (text: string) => void): void
   destroy(): void
 }
 
@@ -67,6 +153,7 @@ interface PendingLoad {
   fullMarkdown: string
   promise: Promise<void>
   resolve: () => void
+  reject: (reason: unknown) => void
 }
 
 interface Slot {
@@ -77,6 +164,8 @@ interface Slot {
   serializer: (doc: PMNode) => string
   notifyPlugin: Plugin
   readonlyPlugin: Plugin
+  /** one function per image on the page: resolves its address again */
+  images: Set<() => void>
   mountedId: string | null
   lastShown: number
 }
@@ -87,8 +176,18 @@ interface DocEntry {
   loading: boolean
   pending?: PendingLoad
   home: Slot
-  scrollTop: number
   readonly: boolean
+  /** the text at the top of the view, as last seen */
+  top: Top
+  /**
+   * The same in an earlier version, while the text lacks that block: a program
+   * may empty the file first and fill it a moment later.
+   */
+  lostTop?: Top
+  /** the caret from before a reload, until the document can be edited again */
+  caret?: Selection
+  /** the document had the keyboard then, and gets it back with the caret */
+  keyboard: boolean
 }
 
 export async function createEditor(
@@ -107,6 +206,7 @@ export async function createEditor(
   let everOpened = false
   let urlResolver: (docId: string | null, url: string) => string = (_id, url) => url
   let linkHandler: ((docId: string | null, href: string) => void) | null = null
+  let noticeHandler: ((text: string) => void) | null = null
   let copiedTimer: ReturnType<typeof setTimeout> | undefined
   let copied: Element | null = null
 
@@ -129,6 +229,7 @@ export async function createEditor(
     root.appendChild(slotRoot)
     // proxyDomURL runs lazily at render time, so the ref is filled in below
     const slotRef: { cur: Slot | null } = { cur: null }
+    const images = new Set<() => void>()
     const crepe = new Crepe({
       root: slotRoot,
       features: {
@@ -145,10 +246,21 @@ export async function createEditor(
       featureConfigs: {
         [Crepe.Feature.BlockEdit]: {
           blockHandle: { getOffset: () => 4 },
+          ...insertMenuTexts,
+        },
+        [Crepe.Feature.Toolbar]: {
+          boldLabel: '加粗',
+          italicLabel: '斜体',
+          strikethroughLabel: '删除线',
+          codeLabel: '行内代码',
+          linkLabel: '链接',
+        },
+        [Crepe.Feature.LinkTooltip]: {
+          inputPlaceholder: '粘贴或输入链接地址',
         },
         [Crepe.Feature.CodeMirror]: {
           theme: [syntaxHighlighting(classHighlighter)],
-          extensions: [CodeMirrorView.lineWrapping, wrappedArrows],
+          extensions: codeBlockExtensions(() => slotRef.cur?.view),
           copyText: '复制',
           onCopy: showCopied,
           searchPlaceholder: '搜索语言',
@@ -157,13 +269,6 @@ export async function createEditor(
       },
     })
     crepe.editor.config((ctx) => {
-      ctx.set(remarkStringifyOptionsCtx, {
-        ...ctx.get(remarkStringifyOptionsCtx),
-        bullet: '-',
-        emphasis: '*',
-        fences: true,
-        incrementListMarker: false,
-      })
       // commonmark `image` node (Crepe's ImageBlock feature is off): render as
       // a plain img whose src goes through the injected resolver (asset://
       // for local files, an inline placeholder for remote URLs). Node attrs
@@ -172,14 +277,21 @@ export async function createEditor(
       // nodeView Crepe registered.
       const imageView = (node: PMNode): NodeView => {
         const img = document.createElement('img')
+        let shown = node
+        const resolve = () => {
+          const src = urlResolver(slotRef.cur?.mountedId ?? null, String(shown.attrs.src ?? ''))
+          if (img.getAttribute('src') !== src) img.src = src
+        }
         const apply = (n: PMNode) => {
-          img.src = urlResolver(slotRef.cur?.mountedId ?? null, String(n.attrs.src ?? ''))
+          shown = n
+          resolve()
           img.alt = String(n.attrs.alt ?? '')
           const t = n.attrs.title
           if (typeof t === 'string' && t) img.title = t
           else img.removeAttribute('title')
         }
         apply(node)
+        images.add(resolve)
         return {
           dom: img,
           update(n: PMNode) {
@@ -188,6 +300,7 @@ export async function createEditor(
             return true
           },
           ignoreMutation: () => true,
+          destroy: () => void images.delete(resolve),
         }
       }
       ctx.update(nodeViewCtx, (views) => [
@@ -195,14 +308,25 @@ export async function createEditor(
         ['image', imageView] as [string, typeof imageView],
       ])
     })
+    // It would write a pasted picture into the text as a blob: address, which is
+    // gone with the page. refuseFiles below answers such a paste instead.
+    await crepe.editor.remove(uploadPlugin)
+    // Nothing uses the ids it gives to headings. It goes through the whole
+    // document with every key, and on opening it changes one heading at a time,
+    // which takes seconds for a large file.
+    await crepe.editor.remove(syncHeadingIdPlugin)
+    await setupMarkdown(crepe.editor)
+    await setupTyping(crepe.editor, (text) => noticeHandler?.(text))
     await crepe.create()
     const ctx = crepe.editor.ctx
+    const serializer = ctx.get(serializerCtx)
     const slot: Slot = {
       crepe,
       view: ctx.get(editorViewCtx),
       parser: ctx.get(parserCtx),
-      serializer: ctx.get(serializerCtx),
+      serializer: (doc) => docToMarkdown(doc, serializer),
       root: slotRoot,
+      images,
       mountedId: null,
       lastShown: 0,
       notifyPlugin: undefined as unknown as Plugin,
@@ -254,14 +378,34 @@ export async function createEditor(
   window.addEventListener('keyup', syncCtrl)
   window.addEventListener('blur', clearCtrl)
 
-  const makeState = (slot: Slot, markdown: string, extra: Plugin[] = []): EditorState => {
+  // A bare file on the clipboard, a screenshot for example, has no place in the
+  // document. Beside text, as office programs copy it, the text is pasted.
+  const refuseFiles = (e: ClipboardEvent) => {
+    const data = e.clipboardData
+    if (!data?.files.length || data.getData('text/plain') || data.getData('text/html')) return
+    e.preventDefault()
+    e.stopPropagation()
+    noticeHandler?.('暂不支持粘贴图片和文件')
+  }
+  root.addEventListener('paste', refuseFiles, true)
+
+  const parse = (slot: Slot, markdown: string): PMNode => {
     const doc = slot.parser(markdown)
     if (!doc) throw new Error('failed to parse markdown')
+    return prepareLoaded(doc)
+  }
+
+  const makeState = (
+    slot: Slot,
+    doc: PMNode,
+    o: { selection?: Selection | null; extra?: Plugin[] } = {},
+  ): EditorState => {
+    const { extra = [] } = o
     const base = slot.view.state.plugins.filter((p) => p !== slot.readonlyPlugin)
     const plugins = base.includes(slot.notifyPlugin)
       ? base.concat(extra)
-      : [...base, slot.notifyPlugin, ...extra]
-    return EditorState.create({ schema: slot.view.state.schema, doc, plugins })
+      : [...base, slot.notifyPlugin, itemsAfterUndo, keyboardPlugin, ...extra]
+    return EditorState.create({ doc, selection: o.selection ?? undefined, plugins })
   }
 
   const commit = (slot: Slot, state: EditorState) => {
@@ -283,12 +427,147 @@ export async function createEditor(
     return (document.scrollingElement as HTMLElement) ?? document.documentElement
   }
 
+  const current = () => (currentId === null ? undefined : docs.get(currentId))
+
+  // The text at the top is noted with every scroll: once a source-mode document
+  // is on screen the host is hidden, which the editor is not told, and nothing
+  // can be measured any more.
+  let settling = 0
+  let pressed = false
+  let hostVisible = root.checkVisibility()
+  const noteTop = () => {
+    const d = current()
+    if (!d || settling !== 0 || !hostVisible || !root.checkVisibility()) return
+    const scroller = scrollAncestor()
+    d.top =
+      scroller.scrollTop < 1
+        ? startOf(cur.view.state.doc)
+        : topBlock(cur.view, scroller.getBoundingClientRect().top)
+  }
+  const onScroll = (e: Event) => {
+    if ((e.target as Node).contains(root)) noteTop()
+  }
+  document.addEventListener('scroll', onScroll, { capture: true, passive: true })
+  // blocks that are drawn for the first time move the text without a scroll
+  const heightObserver = new ResizeObserver(noteTop)
+  for (const s of slots) heightObserver.observe(s.view.dom)
+
+  /** puts the noted text back where it stood; false if it had moved */
+  const putBack = (top: Top): boolean => {
+    const scroller = scrollAncestor()
+    const was = scroller.scrollTop
+    if (top.pos < 0) {
+      scroller.scrollTop = 0
+    } else {
+      const el = cur.view.nodeDOM(top.pos)
+      if (!(el instanceof Element)) return true
+      const box = el.getBoundingClientRect()
+      // a block that was rewritten may be too short now to reach into the view
+      const y = Math.max(top.y, 1 - box.height)
+      scroller.scrollTop += box.top - scroller.getBoundingClientRect().top - y
+    }
+    return scroller.scrollTop === was
+  }
+
+  // Blocks get their real height only when they come near the window, and the
+  // front matter box above them appears or goes after the switch. So the text is
+  // put back in every frame until it has stayed in its place for a few.
+  const settle = () => {
+    cancelAnimationFrame(settling)
+    settling = 0
+    const d = current()
+    if (!d || !root.checkVisibility()) return
+    d.top = followTop(d.top, cur.view.state.doc).top
+    let frames = 0
+    let steady = 0
+    const step = () => {
+      settling = 0
+      if (current() !== d || d.top.doc !== cur.view.state.doc || !root.checkVisibility()) return
+      steady = putBack(d.top) ? steady + 1 : 0
+      // not against someone who is dragging the scroll bar
+      if (d.top.pos >= 0 && !pressed && steady < 4 && ++frames < 60) {
+        settling = requestAnimationFrame(step)
+      }
+    }
+    step()
+  }
+
+  // whatever the user does wins over the place that is being kept
+  const onInput = (e: Event) => {
+    if (e.type === 'pointerdown') pressed = true
+    cancelAnimationFrame(settling)
+    settling = 0
+    const d = current()
+    if (!d) return
+    d.lostTop = undefined
+    const { editable } = cur.view
+    const inText = e.type === 'pointerdown' && root.contains(e.target as Node)
+    // letters typed while the text is locked do not count
+    if (inText || (e.type === 'keydown' && editable)) d.caret = undefined
+    if (editable && !d.caret) d.keyboard = false
+  }
+  const onRelease = () => {
+    pressed = false
+  }
+  const inputEvents = ['wheel', 'pointerdown', 'keydown']
+  const releaseEvents = ['pointerup', 'pointercancel']
+  for (const type of inputEvents) window.addEventListener(type, onInput, { capture: true, passive: true })
+  for (const type of releaseEvents) window.addEventListener(type, onRelease, true)
+
+  const slotHasKeyboard = () => cur.root.contains(document.activeElement)
+  const closeMenus = () => closeFloating(cur.crepe.editor.ctx, cur.view)
+
+  const onFocusOut = (e: FocusEvent) => {
+    const from = e.target as Element
+    const to = e.relatedTarget as HTMLElement | null
+    if (to && root.contains(to)) return
+    // Nobody took the keyboard, what had it is about to go: a code block that
+    // is undone, the button that adds a row to a table, the list of languages.
+    const vanished = !to && !pressed && cur.root.contains(from)
+    const fromLinkBox = from.closest('.milkdown-link-edit') !== null
+    // later, because this may be in the middle of a change to the page
+    queueMicrotask(() => {
+      // a window in the background keeps everything as it is
+      if (destroyed || !document.hasFocus() || slotHasKeyboard()) return
+      if (vanished && cur.view.editable && root.checkVisibility() && keyboardIsFree()) {
+        focusCaret(cur.view)
+        // not if the settings or a question lie above it
+        if (slotHasKeyboard()) return
+      }
+      closeMenus()
+      // The link box gives the keyboard to the text one frame after it closes,
+      // even if the user has gone to another field.
+      if (to && fromLinkBox) {
+        requestAnimationFrame(() => {
+          if (slotHasKeyboard()) to.focus({ preventScroll: true })
+        })
+      }
+    })
+  }
+  root.addEventListener('focusout', onFocusOut)
+
+  const hostObserver = new ResizeObserver(() => {
+    const was = hostVisible
+    hostVisible = root.checkVisibility()
+    // this is still before the frame that shows the host is painted
+    if (hostVisible && !was) settle()
+    else if (was && !hostVisible) closeMenus()
+  })
+  hostObserver.observe(root)
+
   const storeCurrent = () => {
-    if (currentId === null) return
-    const d = docs.get(currentId)
+    const d = current()
     if (!d) return
     d.state = cur.view.state
-    d.scrollTop = scrollAncestor().scrollTop
+    noteTop()
+  }
+
+  // another document comes to the front
+  const leaveCurrent = () => {
+    closeMenus()
+    storeCurrent()
+    const d = current()
+    if (d) d.keyboard = false
   }
 
   const show = (slot: Slot) => {
@@ -306,8 +585,18 @@ export async function createEditor(
       const prev = docs.get(slot.mountedId)
       if (prev) prev.state = slot.view.state
     }
+    const moved = slot.mountedId !== id
     slot.mountedId = id
     commit(slot, state)
+    const d = docs.get(id)
+    if (d) {
+      // a plugin may complete a new document right away, which is no edit
+      d.state = slot.view.state
+      if (!d.loading && d.loadedDoc === null) d.loadedDoc = d.state.doc
+    }
+    // ProseMirror keeps the DOM of equal nodes, but the same relative address
+    // means another file in another folder
+    if (moved) slot.images.forEach((resolve) => resolve())
   }
 
   // crepe.setReadonly goes through view.setProps, which takes precedence over
@@ -342,6 +631,7 @@ export async function createEditor(
           }
           slot.root.hidden = true
           slots.push(slot)
+          heightObserver.observe(slot.view.dom)
           // a burst of opens may have outpaced this build — keep the chain
           // going until the pool reaches MAX_SLOTS
           scheduleSpare()
@@ -364,6 +654,41 @@ export async function createEditor(
     return cur
   }
 
+  // The whole text for a document that is open with its head or with an earlier
+  // version. The user stays where they are.
+  const replaceText = (id: string, d: DocEntry, markdown: string) => {
+    const slot = d.home
+    const mounted = slot.mountedId === id
+    const doc = parse(slot, markdown)
+    if (currentId === id) noteTop()
+    const caret = d.caret ?? (mounted ? slot.view.state : d.state).selection
+    // saves the comparison for a document that has only been opened or read
+    const unused = !d.keyboard && isAtStart(caret)
+    d.state = makeState(slot, doc, { selection: unused ? null : followCaret(caret, doc) })
+    d.loadedDoc = null
+    d.pending = undefined
+    d.loading = false
+    if (mounted) mountOn(slot, id, d.state)
+    const from = d.lostTop ?? d.top
+    const { top, exact } = followTop(from, d.state.doc)
+    d.top = top
+    d.lostTop = exact ? undefined : from
+  }
+
+  // Gives back the caret and the keyboard that a reload took. If the paragraph
+  // is gone they stay noted: the next version may have it again.
+  const giveBack = (d: DocEntry) => {
+    const { view } = cur
+    if (d.caret) {
+      const caret = followCaret(d.caret, view.state.doc)
+      if (!caret) return
+      if (!caret.eq(view.state.selection)) view.dispatch(view.state.tr.setSelection(caret))
+    }
+    if (d.keyboard && keyboardIsFree()) focusCaret(view)
+    d.caret = undefined
+    d.keyboard = false
+  }
+
   let fullLoadHolds = 0
   const heldLoads: { id: string; pending: PendingLoad }[] = []
 
@@ -379,28 +704,14 @@ export async function createEditor(
           pending.resolve()
           return
         }
-        const slot = d.home
-        const mounted = slot.mountedId === id
-        const visible = mounted && slot === cur
-        const s = visible ? scrollAncestor() : null
-        const sx = s ? s.scrollLeft : 0
-        const sy = s ? s.scrollTop : 0
-        const fullState = makeState(slot, pending.fullMarkdown)
-        if (mounted) {
-          commit(slot, fullState)
-          d.state = slot.view.state
-          d.loadedDoc = slot.view.state.doc
-          if (s && (s.scrollTop !== sy || s.scrollLeft !== sx)) {
-            s.scrollTop = sy
-            s.scrollLeft = sx
-          }
-        } else {
-          d.state = fullState
-          d.loadedDoc = null
+        try {
+          replaceText(id, d, pending.fullMarkdown)
+        } catch (e) {
+          pending.reject(e)
+          return
         }
-        d.pending = undefined
-        d.loading = false
-        if (mounted) applyReadonly(slot, d)
+        if (d.home.mountedId === id) applyReadonly(d.home, d)
+        if (currentId === id) settle()
         pending.resolve()
       }, 0)
     })
@@ -408,60 +719,58 @@ export async function createEditor(
 
   return {
     open(id, markdown, opts) {
-      storeCurrent()
-      const existing = docs.get(id)
-      const slot = existing ? existing.home : pickSlot()
       const prefix = headPrefix(markdown, STAGED_HEAD)
       const staged =
         (opts?.staged ?? markdown.length > STAGED_THRESHOLD) && prefix !== markdown
       everOpened = true
-      // Re-opening the doc that's currently shown (external-modify reload):
-      // read the live scrollTop now and put it back right after the commit —
-      // existing.scrollTop is stale and deferring lets scroll anchoring drift.
-      const keepTop =
-        existing !== undefined && currentId === id
-          ? scrollAncestor().scrollTop
-          : null
-      const restoreTop = () => {
-        scrollAncestor().scrollTop = keepTop ?? existing?.scrollTop ?? 0
+      let d = docs.get(id)
+      if (d && currentId === id) {
+        // Noted now: the lock that follows takes the keyboard away, and a caret
+        // in a code block then jumps to the end of the block.
+        d.keyboard ||= slotHasKeyboard()
+        closeMenus()
+        d.caret ??= cur.view.state.selection
+      } else {
+        leaveCurrent()
       }
-      if (!staged) {
-        mountOn(slot, id, makeState(slot, markdown))
-        docs.set(id, {
-          state: slot.view.state,
-          loadedDoc: slot.view.state.doc,
-          loading: false,
+      if (!d) {
+        const slot = pickSlot()
+        const doc = parse(slot, staged ? prefix : markdown)
+        d = {
+          state: makeState(slot, doc, { extra: staged ? [slot.readonlyPlugin] : [] }),
+          loadedDoc: null,
+          loading: staged,
           home: slot,
-          scrollTop: keepTop ?? existing?.scrollTop ?? 0,
-          readonly: existing?.readonly ?? false,
-        })
-        applyReadonly(slot, docs.get(id)!)
-        currentId = id
-        show(slot)
-        restoreTop()
-        scheduleSpare()
-        return
+          readonly: false,
+          top: startOf(doc),
+          keyboard: false,
+        }
+        docs.set(id, d)
+      } else if (!staged) {
+        replaceText(id, d, markdown)
       }
-      mountOn(slot, id, makeState(slot, prefix, [slot.readonlyPlugin]))
-      let resolve!: () => void
-      const promise = new Promise<void>((r) => {
-        resolve = r
-      })
-      const pending: PendingLoad = { fullMarkdown: markdown, promise, resolve }
-      docs.set(id, {
-        state: slot.view.state,
-        loadedDoc: null,
-        loading: true,
-        pending,
-        home: slot,
-        scrollTop: keepTop ?? existing?.scrollTop ?? 0,
-        readonly: existing?.readonly ?? false,
-      })
-      applyReadonly(slot, docs.get(id)!)
+      // Another version that comes in two stages: the text the user knows stays
+      // on the page until the whole new one is there. The head alone may not
+      // reach down to where they are.
+      if (d.home.mountedId !== id) mountOn(d.home, id, d.state)
+      if (staged) {
+        let resolve!: () => void
+        let reject!: (reason: unknown) => void
+        const promise = new Promise<void>((yes, no) => {
+          resolve = yes
+          reject = no
+        })
+        // no error of its own when nobody waits for it
+        promise.catch(() => {})
+        d.pending = { fullMarkdown: markdown, promise, resolve, reject }
+        d.loadedDoc = null
+        d.loading = true
+        scheduleFull(id, d.pending)
+      }
+      applyReadonly(d.home, d)
       currentId = id
-      show(slot)
-      restoreTop()
-      scheduleFull(id, pending)
+      show(d.home)
+      settle()
       scheduleSpare()
     },
 
@@ -488,7 +797,7 @@ export async function createEditor(
       if (id === currentId) return
       const d = docs.get(id)
       if (!d) throw new Error(`document not open: ${id}`)
-      storeCurrent()
+      leaveCurrent()
       const slot = d.home
       if (slot.mountedId !== id) {
         mountOn(slot, id, d.state)
@@ -496,11 +805,7 @@ export async function createEditor(
       currentId = id
       show(slot)
       applyReadonly(slot, d)
-      d.state = slot.view.state
-      if (!d.loading && d.loadedDoc === null) d.loadedDoc = slot.view.state.doc
-      // scroll restore must be synchronous: deferring a frame lets CodeMirror
-      // init shift heights and scroll anchoring drifts the offset (~196px)
-      scrollAncestor().scrollTop = d.scrollTop
+      settle()
     },
 
     close(id) {
@@ -512,7 +817,7 @@ export async function createEditor(
         if (slot.mountedId === id) {
           // free the DOM: the slot becomes a spare
           slot.mountedId = null
-          commit(slot, makeState(slot, ''))
+          commit(slot, makeState(slot, parse(slot, '')))
           slot.crepe.setReadonly(false)
         }
       }
@@ -564,9 +869,10 @@ export async function createEditor(
     },
 
     setReadonly(readonly) {
-      const d = currentId === null ? undefined : docs.get(currentId)
+      const d = current()
       if (d) d.readonly = readonly
       cur.crepe.setReadonly(d?.loading || readonly)
+      if (d && !d.loading && !readonly) giveBack(d)
     },
 
     headings() {
@@ -582,23 +888,47 @@ export async function createEditor(
     },
 
     scrollToPos(pos) {
+      const d = current()
+      // the user has chosen another place than the one before the reload
+      if (d?.caret) {
+        d.caret = undefined
+        d.keyboard &&= !cur.view.editable
+      }
       const { doc } = cur.view.state
-      const $pos = doc.resolve(Math.max(0, Math.min(pos, doc.content.size)))
-      const sel = Selection.near($pos, 1)
-      cur.view.dispatch(cur.view.state.tr.setSelection(sel).scrollIntoView())
+      const at = Math.max(0, Math.min(pos, doc.content.size))
+      const sel = Selection.near(doc.resolve(at), 1)
+      cur.view.dispatch(cur.view.state.tr.setSelection(sel))
+      // not tr.scrollIntoView(): ProseMirror ignores it while the focus is
+      // elsewhere, and after a click in the outline it is
+      const node = cur.view.nodeDOM(at) ?? cur.view.domAtPos(at).node
+      const el = node instanceof Element ? node : node.parentElement
+      el?.scrollIntoView({ block: 'start' })
     },
 
     setResolver(fn) {
       urlResolver = fn
+      for (const s of slots) s.images.forEach((resolve) => resolve())
     },
 
     setLinkHandler(fn) {
       linkHandler = fn
     },
 
+    setNoticeHandler(fn) {
+      noticeHandler = fn
+    },
+
     destroy() {
       destroyed = true
       clearTimeout(copiedTimer)
+      hostObserver.disconnect()
+      heightObserver.disconnect()
+      cancelAnimationFrame(settling)
+      document.removeEventListener('scroll', onScroll, true)
+      for (const type of inputEvents) window.removeEventListener(type, onInput, true)
+      for (const type of releaseEvents) window.removeEventListener(type, onRelease, true)
+      root.removeEventListener('focusout', onFocusOut)
+      root.removeEventListener('paste', refuseFiles, true)
       root.removeEventListener('click', onLinkClick, true)
       window.removeEventListener('keydown', syncCtrl)
       window.removeEventListener('keyup', syncCtrl)

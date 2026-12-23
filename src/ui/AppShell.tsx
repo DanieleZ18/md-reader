@@ -54,6 +54,7 @@ export function AppShell() {
       <button
         type="button"
         className="mdr-sidebar-toggle"
+        inert={settingsOpen}
         aria-expanded={!sidebarCollapsed}
         aria-label={sidebarCollapsed ? '显示侧栏（Ctrl+\\）' : '隐藏侧栏（Ctrl+\\）'}
         title={sidebarCollapsed ? '显示侧栏（Ctrl+\\）' : '隐藏侧栏（Ctrl+\\）'}
@@ -63,7 +64,11 @@ export function AppShell() {
           {'\uE90C'}
         </span>
       </button>
-      <aside className={sidebarCollapsed ? 'mdr-sidebar collapsed' : 'mdr-sidebar'} inert={sidebarCollapsed}>
+      {/* inert while the settings are open: nothing behind them may take a key */}
+      <aside
+        className={sidebarCollapsed ? 'mdr-sidebar collapsed' : 'mdr-sidebar'}
+        inert={sidebarCollapsed || settingsOpen}
+      >
         <div className="mdr-sidebar-inner">
           <div className="mdr-sidebar-drag" data-tauri-drag-region onDoubleClick={toggleMaximize} />
           <Sidebar />
@@ -71,6 +76,7 @@ export function AppShell() {
       </aside>
       <div
         className="mdr-pane"
+        inert={settingsOpen}
         onPointerEnter={(e) => e.currentTarget.classList.add('mdr-thumb')}
         onPointerLeave={(e) => e.currentTarget.classList.remove('mdr-thumb')}
       >
@@ -82,27 +88,38 @@ export function AppShell() {
             onDoubleClick={toggleMaximize}
           />
           <div className="mdr-doc-title">
-            {current?.name ?? ''}
+            {/* elementtiming: main.tsx shows the window once this is on screen */}
+            <span
+              className="name"
+              title={current?.path ?? undefined}
+              data-tauri-drag-region
+              onDoubleClick={toggleMaximize}
+              {...{ elementtiming: 'document' }}
+            >
+              {current?.name ?? ''}
+            </span>
             {current?.dirty ? <span className="mdr-dirty-dot" aria-hidden="true" /> : null}
           </div>
           <CaptionButtons />
         </div>
         <Banner />
-        <div
-          className="mdr-scroll"
-          ref={scrollRef}
-          onPointerMove={(e) => {
-            const el = e.currentTarget
-            el.classList.toggle('mdr-gutter', e.clientX >= window.innerWidth - 12)
-          }}
-          onPointerLeave={(e) => e.currentTarget.classList.remove('mdr-gutter')}
-        >
-          {showEmpty ? <EmptyState /> : null}
-          {sourceMode ? <SourceView /> : null}
-          {!sourceMode && current ? <FrontMatterBlock /> : null}
-          <div id="editor-host" hidden={showEmpty || sourceMode} />
+        <div className="mdr-stage">
+          <div
+            className="mdr-scroll"
+            ref={scrollRef}
+            onPointerMove={(e) => {
+              const el = e.currentTarget
+              el.classList.toggle('mdr-gutter', e.clientX >= window.innerWidth - 12)
+            }}
+            onPointerLeave={(e) => e.currentTarget.classList.remove('mdr-gutter')}
+          >
+            {showEmpty ? <EmptyState /> : null}
+            {sourceMode ? <SourceView /> : null}
+            {!sourceMode && current ? <FrontMatterBlock /> : null}
+            <div id="editor-host" hidden={showEmpty || sourceMode} />
+          </div>
+          {findOpen && <FindBar />}
         </div>
-        {findOpen && <FindBar />}
       </div>
       {quickOpen && store ? <QuickOpen store={store} /> : null}
       {settingsOpen ? <Settings /> : null}

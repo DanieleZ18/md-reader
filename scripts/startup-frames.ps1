@@ -8,6 +8,8 @@ param(
   [int]$FinalDelayMs = 1500,
   [int]$DiffThreshold = 24,
   [string]$SessionKey = 'harness',
+  # of the build: one with its own keeps its window state in its own folder
+  [string]$Identifier = 'local.mdreader.app',
   [switch]$Maximized
 )
 
@@ -139,7 +141,7 @@ $GA_ROOT = 2
 # (.window-state.<key>.json), so harness runs never read or write the user's
 # own .window-state.json. Track the per-key file here.
 $stateName = if ($SessionKey -ne '') { ".window-state.$SessionKey.json" } else { '.window-state.json' }
-$stateFile = Join-Path $env:APPDATA "local.mdreader.app\$stateName"
+$stateFile = Join-Path $env:APPDATA "$Identifier\$stateName"
 $stateBackup = Join-Path $labelDir 'window-state.backup.json'
 $stateExistedBefore = Test-Path $stateFile
 $stateHashBefore = 'absent'

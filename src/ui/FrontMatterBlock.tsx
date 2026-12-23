@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { ui, useDocuments } from '../state/ui'
 
 export function FrontMatterBlock() {
@@ -6,8 +6,18 @@ export function FrontMatterBlock() {
   const store = ui.get().store
   const doc = currentId !== null ? (store?.get(currentId) ?? null) : null
   const [collapsed, setCollapsed] = useState(false)
+  const area = useRef<HTMLTextAreaElement>(null)
+  const text = (doc && store?.frontMatterText(doc.id)) ?? ''
+  // Another version of the file goes into the same field: a new one would not
+  // have the keyboard and the caret.
+  useLayoutEffect(() => {
+    const el = area.current
+    if (!el || el.value === text) return
+    const { selectionStart, selectionEnd } = el
+    el.value = text
+    el.setSelectionRange(selectionStart, selectionEnd)
+  }, [doc?.loadVersion, text])
   if (!doc || doc.mode === 'source' || !doc.hasFrontMatter) return null
-  const text = store?.frontMatterText(doc.id) ?? ''
   return (
     <div className="mdr-frontmatter">
       <div className="mdr-fm-box">
@@ -22,21 +32,13 @@ export function FrontMatterBlock() {
         </button>
         {!collapsed && (
           <textarea
-            key={`${doc.id}:${doc.loadVersion}`}
+            key={doc.id}
+            ref={area}
             className="mdr-fm-text"
             defaultValue={text}
             spellCheck={false}
             readOnly={doc.mode !== 'rich' || doc.readOnly !== null}
-            rows={Math.max(1, text.split('\n').length)}
-            onInput={(e) => {
-              const el = e.currentTarget
-              el.style.height = 'auto'
-              el.style.height = `${el.scrollHeight}px`
-              store?.setFrontMatter(doc.id, el.value)
-            }}
-            ref={(el) => {
-              if (el) el.style.height = `${el.scrollHeight}px`
-            }}
+            onInput={(e) => store?.setFrontMatter(doc.id, e.currentTarget.value)}
           />
         )}
       </div>

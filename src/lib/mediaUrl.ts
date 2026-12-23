@@ -32,24 +32,27 @@ export function resolveDocPath(
 
 function resolveBarePath(docPath: string | null | undefined, bare: string): string | null {
   if (bare === '') return null
+  let full = bare
   // drive-letter and UNC paths before the scheme check: C:/x also matches ://
-  if (isAbsPath(bare)) {
-    return bare.replace(/\//g, '\\')
+  if (!isAbsPath(bare)) {
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(bare)) return null
+    if (!docPath) return null
+    full = `${dirName(docPath)}\\${bare}`
   }
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(bare)) return null
-  if (!docPath) return null
-  const dir = dirName(docPath).replace(/\\/g, '/')
-  const parts = dir.split('/').filter((s) => s !== '')
-  for (const seg of bare.split('/')) {
+  const unc = /^[\\/]{2}/.test(full)
+  // .. stops at the drive, or at the share of a network path
+  const top = unc ? 2 : 1
+  const parts: string[] = []
+  for (const seg of full.split(/[\\/]/)) {
     if (seg === '' || seg === '.') continue
     if (seg === '..') {
-      if (parts.length <= 1) return null
+      if (parts.length <= top) return null
       parts.pop()
     } else {
       parts.push(seg)
     }
   }
-  return parts.join('\\')
+  return (unc ? '\\\\' : '') + parts.join('\\')
 }
 
 export type LinkTarget =

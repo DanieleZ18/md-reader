@@ -7,6 +7,7 @@ import {
   nullSession,
   type Session,
   type SessionStore,
+  type Workspace,
 } from './workspace'
 
 const SKIP_DIRS = ['.git', 'node_modules', 'target', 'dist']
@@ -321,6 +322,291 @@ describe('workspace', () => {
     expect(ws.snapshot().recents).toEqual(['D:\\ws\\a.md'])
   })
 
+  test('a file in a drive root gives the drive root as folder', async () => {
+    const files = seeded()
+    files.put('D:\\x.md')
+    const ws = createWorkspace(files, nullSession, () => null)
+    ws.noteFileViewed('D:\\x.md')
+    await tickN(3)
+    expect(ws.snapshot().root).toEqual({ path: 'D:\\', single: true })
+    expect((await ws.children('D:\\')).map((e) => e.path)).toEqual(['D:\\x.md'])
+  })
+
+  test('expanded folders below a drive root are restored', async () => {
+    const files = seeded()
+    const ws = createWorkspace(files, nullSession, () => null)
+    await ws.openFolder('D:\\', { expanded: ['D:\\ws', 'E:\\ws'] })
+    await tickN(3)
+    expect([...ws.snapshot().expanded.values()]).toEqual(['D:\\ws'])
+    expect(files.listCalls).toEqual(['D:\\', 'D:\\ws'])
+  })
+
+  test('a session with a bare drive, saved by an earlier version, is repaired', () => {
+    const session = new FakeSession()
+    session.data = {
+      v: 1,
+      root: { path: 'E:', single: true },
+      current: 'E:notes.md',
+      recents: ['E:notes.md', 'E:\\notes.md', 'D:\\a.md'],
+      expanded: ['E:sub'],
+    }
+    const ws = createWorkspace(seeded(), session, () => null)
+    expect(ws.loadSession()).toEqual({
+      v: 1,
+      root: { path: 'E:\\', single: true },
+      current: 'E:\\notes.md',
+      recents: ['E:\\notes.md', 'D:\\a.md'],
+      expanded: ['E:\\sub'],
+    })
+    expect(ws.snapshot().recents).toEqual(['E:\\notes.md', 'D:\\a.md'])
+  })
+
+  const names = (ws: Workspace, key: string) => {
+    const state = ws.snapshot().dirs.get(key)?.state
+    return Array.isArray(state) ? state.map((e) => e.name) : state
+  }
+
+  test('expanding a folder again lists it again and shows the old rows until then', async () => {
+    const files = seeded()
+    const ws = createWorkspace(files, nullSession, () => null)
+    await ws.openFolder('D:\\ws')
+    ws.toggle('D:\\ws\\sub')
+    ws.toggle('D:\\ws\\sub\\deep')
+    await tickN(3)
+    ws.toggle('D:\\ws\\sub')
+    files.put('D:\\ws\\sub\\new.md')
+    files.remove('D:\\ws\\sub\\c.md')
+    files.put('D:\\ws\\sub\\deep\\e.md')
+    ws.toggle('D:\\ws\\sub')
+    expect(names(ws, 'd:\\ws\\sub')).toEqual(['deep', 'c.md'])
+    await tickN(3)
+    expect(names(ws, 'd:\\ws\\sub')).toEqual(['deep', 'new.md'])
+    // still open inside it, so it came back into view too
+    expect(names(ws, 'd:\\ws\\sub\\deep')).toEqual(['d.md', 'e.md'])
+  })
+
+  test('a listing that brought nothing new still counts as the newest', async () => {
+    const files = seeded()
+    const ws = createWorkspace(files, nullSession, () => null)
+    await ws.openFolder('D:\\ws')
+    await tickN(3)
+    const before = names(ws, 'd:\\ws')
+    const list = files.listMarkdownDir.bind(files)
+    let release = () => {}
+    files.listMarkdownDir = async (path) => {
+      const entries = await list(path)
+      return [...entries, { name: 'gone.md', path: 'D:\\ws\\gone.md', isDir: false }].concat(
+        await new Promise<[]>((r) => (release = () => r([]))),
+      )
+    }
+    const slow = ws.refresh()
+    await tickN(2)
+    files.listMarkdownDir = list
+    void ws.refresh() // the file is gone again: the same as at the start
+    await tickN(3)
+    release()
+    await slow
+    expect(names(ws, 'd:\\ws')).toEqual(before)
+  })
+
+  test('a slow refresh does not overwrite what was listed after it began', async () => {
+    const files = seeded()
+    const ws = createWorkspace(files, nullSession, () => null)
+    await ws.openFolder('D:\\ws')
+    ws.toggle('D:\\ws\\sub')
+    await tickN(3)
+    const list = files.listMarkdownDir.bind(files)
+    const held: (() => void)[] = []
+    files.listMarkdownDir = async (path) => {
+      const entries = await list(path)
+      await new Promise<void>((r) => held.push(r))
+      return entries
+    }
+    files.put('D:\\ws\\root-new.md')
+    const refreshed = ws.refresh()
+    await tickN(2)
+    files.listMarkdownDir = list
+    // meanwhile: one folder is opened for the first time, another one again
+    ws.toggle('D:\\ws\\sub\\deep')
+    files.put('D:\\ws\\sub\\later.md')
+    ws.toggle('D:\\ws\\sub')
+    ws.toggle('D:\\ws\\sub')
+    await tickN(3)
+    held.forEach((r) => r())
+    await refreshed
+    expect(names(ws, 'd:\\ws\\sub\\deep')).toEqual(['d.md'])
+    expect(names(ws, 'd:\\ws\\sub')).toContain('later.md')
+    expect(names(ws, 'd:\\ws')).toContain('root-new.md')
+  })
+
+  test('a folder that does not answer leaves the rest of the tree and the scan fresh', async () => {
+    const files = seeded()
+    const ws = createWorkspace(files, nullSession, () => null)
+    await ws.openFolder('D:\\ws')
+    ws.toggle('D:\\ws\\sub')
+    ws.toggle('D:\\ws\\sub\\deep')
+    await tickN(3)
+    const list = files.listMarkdownDir.bind(files)
+    files.listMarkdownDir = (p) => (p.endsWith('deep') ? new Promise(() => {}) : list(p))
+    files.put('D:\\ws\\top.md')
+    files.put('D:\\ws\\sub\\new.md')
+    void ws.refresh()
+    await tickN(3)
+    expect(names(ws, 'd:\\ws')).toContain('top.md')
+    expect(names(ws, 'd:\\ws\\sub')).toContain('new.md')
+    expect(names(ws, 'd:\\ws\\sub\\deep')).toEqual(['d.md'])
+    expect(ws.snapshot().scanned.map((f) => f.name)).toContain('new.md')
+  })
+
+  test('a collapsed folder that was renamed is offered under its new name only', async () => {
+    const files = seeded()
+    const ws = createWorkspace(files, nullSession, () => null)
+    await ws.openFolder('D:\\ws')
+    ws.toggle('D:\\ws\\sub')
+    await tickN(3)
+    ws.toggle('D:\\ws\\sub')
+    files.remove('D:\\ws\\sub\\c.md')
+    files.remove('D:\\ws\\sub\\deep\\d.md')
+    files.put('D:\\ws\\renamed\\c.md')
+    await ws.refresh()
+    await tickN(3)
+    const paths = ws.candidates({ docs: [], currentId: null }).map((c) => c.path)
+    expect(paths.sort()).toEqual(['D:\\ws\\a.md', 'D:\\ws\\b.md', 'D:\\ws\\renamed\\c.md'])
+  })
+
+  test('a file opened while the recent files are checked stays in the list', async () => {
+    const files = seeded()
+    const session = new FakeSession()
+    session.data = {
+      v: 1,
+      root: null,
+      current: null,
+      recents: ['D:\\gone.md', 'D:\\ws\\a.md'],
+      expanded: [],
+    }
+    const ws = createWorkspace(files, session, () => null)
+    ws.loadSession()
+    const check = ws.validateRecents()
+    ws.noteFileViewed('D:\\ws\\b.md')
+    await check
+    expect(ws.snapshot().recents).toEqual(['D:\\ws\\b.md', 'D:\\ws\\a.md'])
+  })
+
+  describe('while the saved session is being restored', () => {
+    const saved = (): Session => ({
+      v: 1,
+      root: { path: 'D:\\ws', single: false },
+      current: 'D:\\ws\\a.md',
+      recents: ['D:\\ws\\a.md'],
+      expanded: ['D:\\ws\\sub'],
+    })
+    const start = () => {
+      const session = new FakeSession()
+      session.data = saved()
+      const cur = { path: null as string | null }
+      const ws = createWorkspace(seeded(), session, () => cur.path)
+      ws.loadSession()
+      return { session, ws, cur }
+    }
+
+    test('a save keeps the folder and document that are not open yet', async () => {
+      const { session, ws, cur } = start()
+      await new Promise((r) => setTimeout(r, 400))
+      expect(session.saves.length).toBe(1)
+      expect(session.data).toEqual(saved())
+
+      // a document opened first brings its own folder along, which is no choice
+      cur.path = 'D:\\other\\x.md'
+      ws.noteFileViewed(cur.path)
+      expect(ws.snapshot().root).toEqual({ path: 'D:\\other', single: true })
+      ws.saveSessionNow()
+      expect(session.data).toEqual({
+        ...saved(),
+        current: 'D:\\other\\x.md',
+        recents: ['D:\\other\\x.md', 'D:\\ws\\a.md'],
+      })
+    })
+
+    test('a folder the user opens replaces the saved one at once', async () => {
+      const { session, ws } = start()
+      await ws.openFolder('D:\\other')
+      ws.saveSessionNow()
+      expect(session.data!.root).toEqual({ path: 'D:\\other', single: false })
+      expect(session.data!.expanded).toEqual([])
+    })
+
+    test('afterwards what could not be restored is dropped', async () => {
+      const { session, ws } = start()
+      ws.restored()
+      await new Promise((r) => setTimeout(r, 400))
+      expect(session.data).toEqual({ ...saved(), root: null, current: null, expanded: [] })
+    })
+
+    test.each(['nothing', 'an error'])(
+      'what is on a drive that is away is kept, a file deleted elsewhere is not: %s for an answer',
+      async (answer) => {
+        const files = seeded()
+        if (answer === 'an error') {
+          files.statFile = async (p) => {
+            if (p.startsWith('E:')) throw new Error('os error 21')
+            return files.files.get(p) ?? null
+          }
+          const kind = files.pathKind.bind(files)
+          files.pathKind = async (p) => {
+            if (p.startsWith('E:')) throw new Error('os error 21')
+            return kind(p)
+          }
+        }
+        const session = new FakeSession()
+        const away: Session = {
+          v: 1,
+          root: { path: 'E:\\notes', single: false },
+          current: 'E:\\notes\\a.md',
+          recents: ['E:\\notes\\a.md', 'D:\\gone.md', 'D:\\ws\\a.md', '\\\\nas\\docs\\n.md'],
+          expanded: ['E:\\notes\\sub'],
+        }
+        session.data = away
+        const cur = { path: null as string | null }
+        const ws = createWorkspace(files, session, () => cur.path)
+        ws.loadSession()
+        ws.restored()
+        await ws.validateRecents()
+        await new Promise((r) => setTimeout(r, 400))
+        const kept = { ...away, recents: away.recents.filter((p) => p !== 'D:\\gone.md') }
+        expect(session.data).toEqual(kept)
+
+        // the folder of a file that is viewed meanwhile does not take its place
+        cur.path = 'D:\\other\\x.md'
+        ws.noteFileViewed(cur.path)
+        ws.saveSessionNow()
+        expect(session.data).toMatchObject({ root: away.root, expanded: away.expanded, current: cur.path })
+        await ws.openFolder('D:\\ws')
+        ws.saveSessionNow()
+        expect(session.data).toMatchObject({ root: { path: 'D:\\ws' }, expanded: [] })
+      },
+    )
+
+    test('the drive is asked for only when something on it was not there, and once', async () => {
+      const { ws, files } = (() => {
+        const files = seeded()
+        const session = new FakeSession()
+        session.data = { ...saved(), recents: ['D:\\ws\\a.md', 'E:\\1.md', 'e:/2.md', 'D:\\ws\\b.md'] }
+        return { ws: createWorkspace(files, session, () => 'D:\\ws\\a.md'), files }
+      })()
+      const asked: string[] = []
+      files.pathKind = async (p) => {
+        asked.push(p)
+        return null
+      }
+      ws.loadSession()
+      await ws.openFolder('D:\\ws')
+      ws.restored()
+      await ws.validateRecents()
+      expect(asked).toEqual(['E:\\'])
+      expect(ws.snapshot().recents.length).toBe(4)
+    })
+  })
+
   test('candidates union: docs, recents, scanned, listed', async () => {
     const files = seeded()
     const ws = createWorkspace(files, new FakeSession(), () => null)
@@ -385,6 +671,17 @@ describe('workspace', () => {
       JSON.stringify({ v: 1, root: null, current: null, recents: ['a'], expanded: [] }),
     )
     expect(localStorageSession(key, kv).load()?.recents).toEqual(['a'])
+    // a damaged part is dropped, the rest is used
+    const good = { v: 1, root: { path: 'D:\\ws', single: true }, current: 'D:\\ws\\a.md', recents: ['a'], expanded: ['b'] }
+    const load = (part: object) => {
+      map.set(key, JSON.stringify({ ...good, ...part }))
+      return localStorageSession(key, kv).load()
+    }
+    expect(load({})).toEqual(good)
+    for (const root of [{}, 'D:', { path: 5 }]) expect(load({ root })).toEqual({ ...good, root: null })
+    expect(load({ current: 5 })).toEqual({ ...good, current: null })
+    expect(load({ recents: [null, 'a', {}] })).toEqual(good)
+    expect(load({ expanded: 'b' })).toEqual({ ...good, expanded: [] })
   })
 
   test('nullSession reads and writes nothing', () => {

@@ -1,6 +1,5 @@
-use notify::RecursiveMode;
+use crate::watch::FolderWatcher;
 use tauri::Manager;
-use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, RecommendedCache};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -68,11 +67,11 @@ pub fn list(dir: &Path) -> Result<Vec<ThemeFile>, String> {
 pub fn read_one(dir: &Path, file: &str) -> Result<ThemeFile, String> {
     ensure_dir(dir)?;
     if file.is_empty() || file.contains('/') || file.contains('\\') || file.contains("..") {
-        return Err("invalid theme file name".to_string());
+        return Err("主题文件名无效".to_string());
     }
     let path = dir.join(file);
     if path.extension().map(|x| x.to_string_lossy().eq_ignore_ascii_case("css")) != Some(true) {
-        return Err("not a css file".to_string());
+        return Err("主题文件必须是 .css 文件".to_string());
     }
     let css = fs::read_to_string(&path).map_err(|e| e.to_string())?;
     Ok(ThemeFile {
@@ -102,7 +101,7 @@ pub fn write_new(dir: &Path, name: &str, css: &str) -> Result<String, String> {
             return Ok(file);
         }
     }
-    Err("too many theme files with this name".to_string())
+    Err("同名的主题文件太多".to_string())
 }
 
 /// Rewrites relative url(...) references to sibling image files as data URIs.
@@ -110,32 +109,59 @@ pub fn write_new(dir: &Path, name: &str, css: &str) -> Result<String, String> {
 /// escape the theme directory, unsupported extensions, and files over 5MB are
 /// also left as-is (CSP blocks whatever they resolve to).
 fn convert_urls(css: &str, dir: &Path) -> String {
-    let lower = css.to_lowercase();
+    // ASCII only: other letters can change their length in lower case, and
+    // the positions found here are used in the original text
+    let lower = css.to_ascii_lowercase();
     let mut out = String::with_capacity(css.len());
     let mut pos = 0;
     while let Some(off) = lower[pos..].find("url(") {
         let start = pos + off;
         out.push_str(&css[pos..start]);
-        // find the closing paren; url() values here are simple, no nesting
         let open = start + 4;
-        let Some(close) = css[open..].find(')').map(|i| open + i) else {
-            out.push_str(&css[start..]);
-            return out;
+        let Some((value, end)) = url_value(&css[open..]) else {
+            out.push_str(&css[start..open]);
+            pos = open;
+            continue;
         };
-        let raw = css[open..close].trim();
-        let unquoted = raw.trim_matches(|c| c == '"' || c == '\'').trim();
-        match data_uri(unquoted, dir) {
+        pos = open + end;
+        match data_uri(value, dir) {
             Some(uri) => {
                 out.push_str("url(\"");
                 out.push_str(&uri);
                 out.push_str("\")");
             }
-            None => out.push_str(&css[start..=close]),
+            None => out.push_str(&css[start..pos]),
         }
-        pos = close + 1;
     }
     out.push_str(&css[pos..]);
     out
+}
+
+/// The value of a url( and the position after its closing bracket, both seen
+/// from behind the opening one. In quotes the value may contain brackets.
+/// None when the quotes or the bracket are not closed.
+fn url_value(rest: &str) -> Option<(&str, usize)> {
+    let start = rest.len() - rest.trim_start().len();
+    let quote = match rest.as_bytes().get(start) {
+        Some(q @ (b'"' | b'\'')) => *q,
+        _ => {
+            let close = rest.find(')')?;
+            return Some((rest[..close].trim(), close + 1));
+        }
+    };
+    let mut i = start + 1;
+    loop {
+        match *rest.as_bytes().get(i)? {
+            b if b == quote => break,
+            b'\\' => i += 2,
+            // a string ends with its line
+            b'\n' | b'\r' => return None,
+            _ => i += 1,
+        }
+    }
+    let after = &rest[i + 1..];
+    let close = after.len() - after.trim_start().len();
+    after[close..].starts_with(')').then(|| (rest[start + 1..i].trim(), i + 1 + close + 1))
 }
 
 fn data_uri(value: &str, dir: &Path) -> Option<String> {
@@ -146,7 +172,15 @@ fn data_uri(value: &str, dir: &Path) -> Option<String> {
     if value.is_empty() || value.starts_with('#') {
         return None;
     }
-    let rel = Path::new(value);
+    // the name as written first: a file may really be called "50%25.png"
+    let (path, mime) = image_file(value, dir).or_else(|| image_file(&percent_decode(value)?, dir))?;
+    let bytes = fs::read(&path).ok()?;
+    Some(format!("data:{mime};base64,{}", base64(&bytes)))
+}
+
+/// The image `name` stands for and its type, if it is one that may be used.
+fn image_file(name: &str, dir: &Path) -> Option<(PathBuf, &'static str)> {
+    let rel = Path::new(name);
     // reject absolute paths, prefixes (C:\), and .. components
     for c in rel.components() {
         match c {
@@ -169,7 +203,6 @@ fn data_uri(value: &str, dir: &Path) -> Option<String> {
     if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
         return None;
     }
-    let bytes = fs::read(&path).ok()?;
     let mime = match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -177,7 +210,29 @@ fn data_uri(value: &str, dir: &Path) -> Option<String> {
         "webp" => "image/webp",
         _ => "image/svg+xml",
     };
-    Some(format!("data:{mime};base64,{}", base64(&bytes)))
+    Some((path, mime))
+}
+
+/// None when there is nothing to decode or the result is not valid UTF-8. A %
+/// that starts no code stays as it is.
+fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let hex = |i: usize| (*bytes.get(i)? as char).to_digit(16);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match (bytes[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (b, ..) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok().filter(|decoded| decoded != s)
 }
 
 fn base64(data: &[u8]) -> String {
@@ -199,7 +254,7 @@ fn base64(data: &[u8]) -> String {
 /// Watches the theme directory non-recursively; any change fires the callback
 /// once per debounced batch (150 ms).
 pub struct ThemeWatcher {
-    _debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
+    _folder: FolderWatcher,
 }
 
 impl ThemeWatcher {
@@ -207,19 +262,9 @@ impl ThemeWatcher {
     where
         F: Fn() + Send + Sync + 'static,
     {
-        let mut debouncer = new_debouncer(
-            Duration::from_millis(150),
-            None,
-            move |res: DebounceEventResult| {
-                if res.is_ok() {
-                    on_change();
-                }
-            },
-        )?;
-        debouncer.watch(dir, RecursiveMode::NonRecursive)?;
-        Ok(Self {
-            _debouncer: debouncer,
-        })
+        let folder = FolderWatcher::new(Duration::from_millis(150), move |_| on_change())?;
+        folder.watch(dir);
+        Ok(Self { _folder: folder })
     }
 }
 
@@ -253,6 +298,84 @@ mod tests {
         let out = convert_urls(css, dir.path());
         assert!(out.contains("url(\"data:image/png;base64,"));
         assert!(!out.contains("bg.png"));
+    }
+
+    #[test]
+    fn letters_that_change_length_in_lower_case_do_not_shift_the_url() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("纸纹.png"), [1u8; 4]).unwrap();
+        fs::write(
+            dir.path().join("a.css"),
+            "/* @author İlker */ :root { --mdr-doc-pattern: url(纸纹.png); }",
+        )
+        .unwrap();
+        let files = list(dir.path()).unwrap();
+        let a = files.iter().find(|f| f.file == "a.css").unwrap();
+        assert!(
+            a.css.contains("İlker */ :root { --mdr-doc-pattern: url(\"data:image/png;base64,AQEBAQ==\"); }"),
+            "{}",
+            a.css
+        );
+    }
+
+    #[test]
+    fn quoted_names_with_brackets_and_encoded_names_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["paper (1).png", "my paper.png", "50%25.png", "纸.png"] {
+            fs::write(dir.path().join(name), [1u8; 4]).unwrap();
+        }
+        for url in [
+            "url(\"paper (1).png\")",
+            "url( 'paper (1).png' )",
+            "url(paper%20%281%29.png)",
+            "url(my%20paper.png)",
+            // a file with this very name comes before the decoded one
+            "url(50%25.png)",
+            "url(%E7%BA%B8.png)",
+        ] {
+            assert_eq!(
+                convert_urls(&format!("a{{b:{url};c:d}}"), dir.path()),
+                "a{b:url(\"data:image/png;base64,AQEBAQ==\");c:d}",
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn encoded_names_cannot_leave_the_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("themes");
+        fs::create_dir(&dir).unwrap();
+        fs::write(root.path().join("x.png"), [1u8; 4]).unwrap();
+        fs::write(dir.join("x.txt"), "text").unwrap();
+        let absolute = root.path().join("x.png").to_string_lossy().replace(':', "%3A");
+        for value in [
+            "%2e%2e%2fx.png",
+            "%2e%2e/x.png",
+            "..%5Cx.png",
+            "x%2Etxt",
+            "%ff.png",
+            "x%2",
+            "x%zz.png",
+            &absolute,
+            &absolute.replace('\\', "/"),
+        ] {
+            let css = format!("a{{b:url(\"{value}\")}}");
+            assert_eq!(convert_urls(&css, &dir), css);
+        }
+    }
+
+    #[test]
+    fn odd_urls_are_copied_as_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("bg.png"), [1u8; 4]).unwrap();
+        let image = "url(\"data:image/png;base64,AQEBAQ==\")";
+        // the inner url( belongs to the picture, the last one is a real one
+        let svg = "url(\"data:image/svg+xml,<svg><g fill='url(bg.png)'/></svg>\")";
+        assert_eq!(convert_urls(&format!("{svg} url(bg.png)"), dir.path()), format!("{svg} {image}"));
+        // no closing quote on the line
+        let open = "/* url(\"bg.png) */\n";
+        assert_eq!(convert_urls(&format!("{open}url(bg.png)"), dir.path()), format!("{open}{image}"));
     }
 
     #[test]
@@ -310,5 +433,24 @@ mod tests {
         assert!(read_one(dir.path(), "x.txt").is_err());
         fs::write(dir.path().join("ok.css"), "/* @name ok\n@mode light */").unwrap();
         assert!(read_one(dir.path(), "ok.css").is_ok());
+    }
+
+    #[test]
+    fn a_theme_folder_created_again_stays_watched() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("themes");
+        fs::create_dir(&dir).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _watcher = ThemeWatcher::new(&dir, move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        let settle = || std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(3)).ok()).count();
+
+        fs::remove_dir_all(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
+        settle();
+        fs::write(dir.join("a.css"), "x").unwrap();
+        rx.recv_timeout(Duration::from_secs(10)).expect("edit in the new folder not noticed");
     }
 }

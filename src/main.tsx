@@ -15,8 +15,8 @@ import { localStorageSession, nullSession, type Workspace } from './state/worksp
 import { workerSourceMap } from './lib/sourceMapService'
 import type { EditorHandle } from './editor/createEditor'
 import { askBeforeClose, openDropped, unsavedDocs, wireApp, type AppHost } from './app/wire'
-import { reportOpenResult } from './ui/actions'
-import { diffBlocksSelftest, insertMarkerSelftest } from './selftest'
+import { openFiles } from './ui/actions'
+import { diffBlocksSelftest, endSessionSelftest, insertMarkerSelftest } from './selftest'
 import './ui/base.css'
 
 const cspViolations: { blockedURI: string; violatedDirective: string }[] = []
@@ -33,6 +33,19 @@ const nextFrame = () =>
       resolve()
     }),
   )
+
+/**
+ * Resolves when the title of the first document has been presented on screen,
+ * and with it the document, which is drawn in the same frame. Counting animation
+ * frames only tells when a frame was begun.
+ */
+const documentPresented = new Promise<void>((resolve) => {
+  const observer = new PerformanceObserver(() => {
+    observer.disconnect()
+    resolve()
+  })
+  observer.observe({ type: 'element', buffered: true })
+})
 
 const mark = (name: string) => invoke('perf_mark', { name }).catch(() => {})
 
@@ -270,6 +283,12 @@ async function runSelftest(
   }
   results.push({ name: 'commands-not-blocked', pass: walkOk, detail: walkDetail })
 
+  const endSession = await endSessionSelftest(store, editor).catch((e) => ({
+    pass: false,
+    detail: String(e instanceof Error ? e.message : e),
+  }))
+  results.push({ name: 'end-session', ...endSession })
+
   results.push({
     name: 'csp-violations',
     pass: true,
@@ -301,7 +320,7 @@ const tauriHost: AppHost = {
       .catch(() => {}),
 }
 
-function installDragDrop(store: DocumentStore, workspace: Workspace) {
+function installDragDrop(workspace: Workspace) {
   void getCurrentWebview()
     .onDragDropEvent((e) => {
       const shell = document.querySelector('.mdr-shell')
@@ -312,13 +331,23 @@ function installDragDrop(store: DocumentStore, workspace: Workspace) {
         shell?.classList.remove('mdr-dropping')
       }
       if (payload.type === 'drop') {
-        void openDropped(payload.paths ?? [], { files: tauriFiles, store, workspace })
+        void openDropped(payload.paths ?? [], { files: tauriFiles, workspace })
       }
     })
     .catch(() => {})
 }
 
 function installCloseGuard(store: DocumentStore, workspace: Workspace) {
+  // Windows asks at shutdown and wants the answer at once, without the page
+  let told = false
+  const tell = () => void invoke('set_unsaved', { unsaved: told }).catch(() => {})
+  store.subscribe(() => {
+    const unsaved = unsavedDocs(store).length > 0
+    if (unsaved === told) return
+    told = unsaved
+    tell()
+  })
+
   void getCurrentWindow()
     .onCloseRequested(async (e) => {
       if (unsavedDocs(store).length === 0) {
@@ -327,13 +356,23 @@ function installCloseGuard(store: DocumentStore, workspace: Workspace) {
       }
       // must be called before the first await, or the window just closes
       e.preventDefault()
+      // The question is part of the page: in a window that is minimized or
+      // behind others nobody would see it.
+      void invoke('come_forward').catch(() => {})
       if (await askBeforeClose(store)) {
         workspace.saveSessionNow()
         void getCurrentWindow().destroy()
       }
     })
+    // The first word of this page says that it answers from now on. Before
+    // that, page.rs closes the window without it.
+    .then(tell)
     .catch(() => {})
 }
+
+/** Waits for `work`, but no longer than `ms`. */
+const atMost = (ms: number, work: Promise<unknown>) =>
+  Promise.race([work, new Promise((r) => setTimeout(r, ms))])
 
 async function boot() {
   // The window stays hidden until the first content frame is committed, so
@@ -369,6 +408,8 @@ async function boot() {
       sessionKey?: string | null
       /** this page takes the place of one whose process ended */
       recovered?: boolean
+      /** what that one saved last */
+      session?: string | null
     }
     const overridesPromise = invoke<Overrides>('ui_overrides').catch((): Overrides => ({}))
 
@@ -382,6 +423,15 @@ async function boot() {
         ? nullSession
         : localStorageSession(
             overrides.sessionKey ? `mdr.session.${overrides.sessionKey}` : 'mdr.session',
+            {
+              // WebView2 can take a minute to write localStorage to the disk, and
+              // loses the latest if it ends before. The host does not.
+              getItem: (key) => overrides.session ?? localStorage.getItem(key),
+              setItem(key, session) {
+                void invoke('keep_session', { session }).catch(() => {})
+                localStorage.setItem(key, session)
+              },
+            },
           )
     // a named session keeps its own sidebar state too
     if (overrides.sessionKey) bindSidebarStorage(overrides.sessionKey)
@@ -395,13 +445,37 @@ async function boot() {
     })
     const savedSession = workspace.loadSession()
 
+    // From here on the window can be used, and lib.rs shows it after 3 s even
+    // if the rest takes longer.
+    installDragDrop(workspace)
+    installCloseGuard(store, workspace)
+
+    // The saved folder may be on a drive that takes long to answer, or never
+    // does. So it is asked for now, while there is other work to do, and
+    // nothing below waits long for it.
+    let listed: Promise<unknown> = Promise.resolve()
+    const folder = (async () => {
+      const root = savedSession?.root
+      if (!root || (await tauriFiles.pathKind(root.path).catch(() => null)) !== 'dir') return
+      // a single-level root only came with a file; any other the user has chosen
+      const now = workspace.snapshot().root
+      if (now !== null && !now.single) return
+      void workspace.openFolder(root.path, { single: root.single, expanded: savedSession.expanded })
+      const restored = [root.path, ...savedSession.expanded]
+      listed = Promise.allSettled(restored.map((d) => workspace.children(d)))
+    })()
+
     // resolves the configured theme; a user theme is read via IPC here so it
-    // is applied before reveal() below and never flashes the builtin theme
-    await initThemes({
-      sessionKey: overrides.sessionKey,
-      themeOverride: overrides.theme,
-      backend: tauriThemes,
-    })
+    // is applied before reveal() below and never flashes the builtin theme,
+    // unless it is slow: then it applies itself when it has been read
+    await atMost(
+      1000,
+      initThemes({
+        sessionKey: overrides.sessionKey,
+        themeOverride: overrides.theme,
+        backend: tauriThemes,
+      }),
+    )
     if (overrides.sidebar === 'open' || overrides.sidebar === 'collapsed') {
       ui.set({ sidebarCollapsed: overrides.sidebar === 'collapsed' })
     }
@@ -409,54 +483,43 @@ async function boot() {
     const selftest = await invoke<string | null>('selftest_path').catch(() => null)
     const paths = await tauriFiles.takeStartupPaths().catch(() => [] as string[])
 
-    // Restore the saved folder root in parallel with opening the startup doc.
-    // The tree listing finishes in the background; we give it at most 150 ms
-    // before revealing the window (rAF/timer timing is unreliable pre-reveal,
-    // so the wait is a best-effort race, not a hard deadline).
-    let treeWait: Promise<unknown> | null = null
-    if (savedSession?.root) {
-      const root = savedSession.root
-      const kind = await tauriFiles.pathKind(root.path).catch(() => null)
-      if (kind === 'dir') {
-        void workspace.openFolder(root.path, {
-          single: root.single,
-          expanded: savedSession.expanded,
-        })
-        const restored = [root.path, ...savedSession.expanded]
-        treeWait = Promise.allSettled(restored.map((d) => workspace.children(d)))
-      }
-    }
-
     // Keep the staged full load out of the way until the window is revealed;
     // the ~400 ms parse of a 200 KB doc would otherwise delay the first frame.
     releaseFullLoads = editor.holdFullLoads()
-    let markName = 'empty'
-    if (paths.length > 0) {
-      for (const p of paths) {
-        reportOpenResult(await store.open(p))
-      }
-    } else if (savedSession?.current) {
-      // A missing session file must fail silently — no toast, no error.
-      await store.open(savedSession.current).catch(() => {})
-    }
-    if (store.snapshot().docs.length > 0) markName = 'doc'
-    if (treeWait !== null) {
-      await Promise.race([treeWait, new Promise((r) => setTimeout(r, 150))])
-    }
+    // One that comes late stays behind whatever was opened since, see
+    // DocumentStore.open.
+    const opened = (async () => {
+      const requested = paths.length > 0 ? await openFiles(paths) : []
+      const last = savedSession?.current
+      // not over what the user has begun; a missing file must fail silently
+      if (last && !requested.some(Boolean) && !store.current()) await store.open(last)
+    })().catch(() => {})
+    // at once: should this page die, only the session knows what was requested
+    void opened.then(() => workspace.saveSessionNow())
+    void Promise.allSettled([folder, opened]).then(() => workspace.restored())
+    // a disk that works needs a few milliseconds
+    await atMost(1000, opened)
+    const markName = store.snapshot().docs.length > 0 ? 'doc' : 'empty'
+    // The tree is part of the first frame if it is there within 150 ms;
+    // otherwise it follows.
+    await atMost(150, folder.then(() => listed))
 
     // The editor content is committed imperatively, but React may still hold
     // pending store updates (opened list, hiding the empty state). Flush them
     // so the first visible frame already shows the document. The composited
-    // surface trails the DOM by a frame or two — the window is OS-visible at
-    // 0% alpha, so rAF runs normally and two frames is enough to catch up.
+    // surface trails the DOM by a few frames; the window is OS-visible at 0%
+    // alpha, so frames are produced and presented as usual.
     flushSync(() => {})
     await nextFrame()
     await nextFrame()
+    if (markName === 'doc') await atMost(200, documentPresented)
     await reveal()
     await nextFrame()
     releaseFullLoads()
     if (overrides.recovered) {
-      ui.set({ message: '页面刚才意外中断，已自动恢复。中断前没保存的修改没能保留下来。' })
+      const told = ui.get().message // about a file that could not be opened
+      const lost = '页面刚才意外中断，已自动恢复。中断前没保存的修改没能保留下来。'
+      ui.set({ message: lost + told })
     }
     await mark(markName)
 
@@ -469,16 +532,12 @@ async function boot() {
       if (now - lastRefresh < 5000) return
       lastRefresh = now
       void workspace.refresh()
+      store.recheck()
     })
 
     // files forwarded by later launches, including any that arrived while
     // this one was still booting
-    tauriFiles.onOpenPaths((ps) => {
-      ps.forEach((p) => void store.open(p).then(reportOpenResult))
-    })
-
-    installDragDrop(store, workspace)
-    installCloseGuard(store, workspace)
+    tauriFiles.onOpenPaths((ps) => void openFiles(ps))
 
     if (selftest) await runSelftest(store, editor, sourceMap)
   } finally {

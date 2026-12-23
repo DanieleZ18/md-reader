@@ -9,15 +9,22 @@
 //! app neither shows anything nor exits, and its single-instance lock swallows
 //! every later launch.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows_sys::Wdk::System::Threading::{NtQueryInformationThread, ThreadSuspendCount};
+use windows_sys::Wdk::System::Threading::{
+    NtQueryInformationProcess, NtQueryInformationThread, ProcessCommandLineInformation,
+    ThreadSuspendCount,
+};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM,
+    CloseHandle, ERROR_SHARING_VIOLATION, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM,
+    UNICODE_STRING,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const WEBVIEW: &str = "msedgewebview2.exe";
 
 /// Watches the main window `root` until the process ends.
 pub struct Guard {
@@ -91,41 +98,56 @@ pub enum Launch {
 /// Makes room when an instance is already running but no longer answers: the
 /// single-instance plugin would hand it our files, get no reply, and quit
 /// without a word. `patience`: how long it gets to answer or to finish closing.
+/// `starting`: up to which age one without a window is taken to be starting.
 /// `end_it` is asked only while that instance still shows a window, since
 /// ending it then loses what was not saved.
 pub fn clear_stuck_instance(
     identifier: &str,
     patience: Duration,
+    starting: Duration,
     end_it: impl FnOnce() -> bool,
 ) -> Launch {
-    // The names tauri-plugin-single-instance gives its hidden window. With our
-    // identifier in them, whoever owns that window is this app.
-    let class = wide(&format!("{identifier}-sic"));
-    let title = wide(&format!("{identifier}-siw"));
-    let window = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(window, &mut pid) };
-    if window.is_null() || pid == 0 {
+    clear_instance(identifier, WEBVIEW, patience, starting, end_it)
+}
+
+fn clear_instance(
+    identifier: &str,
+    program: &str,
+    patience: Duration,
+    starting: Duration,
+    end_it: impl FnOnce() -> bool,
+) -> Launch {
+    let Some((window, pid)) = instance_window(identifier) else {
         return Launch::Go;
-    }
+    };
     let Some(process) = Owned::process(pid) else {
         return Launch::Go;
     };
+    let helpers = || descendants(pid, |name| name.eq_ignore_ascii_case(program));
     // That it answers is not enough. A thread that waits for its window to be
     // destroyed still does, so an instance that closed its window but never
     // ended would take our files and do nothing with them. One that shows no
     // window is starting or closing, and gets the time for either.
-    let until = Instant::now() + patience;
+    let mut until = Instant::now() + patience;
+    let grown_up = Instant::now() + starting.saturating_sub(older_than_us(pid));
     loop {
-        if shows_main_window(pid) && answers(window) {
+        let shown = shows_main_window(pid);
+        if shown && answers(window) {
             return Launch::Go;
         }
         if process.ends_within(Duration::from_millis(100)) {
             return Launch::Go;
         }
-        if Instant::now() >= until {
+        if Instant::now() < until {
+            continue;
+        }
+        // When memory is short, a start can take longer than that. What hangs
+        // on its way out hangs on a frozen process.
+        let is_starting = !shown && Instant::now() < grown_up && frozen_for_good(&helpers()).is_empty();
+        if !is_starting {
             break;
         }
+        until = Instant::now() + patience;
     }
     if shows_main_window(pid) && !end_it() {
         return Launch::Stop;
@@ -133,9 +155,101 @@ pub fn clear_stuck_instance(
     // The app before its helpers: it must not see them go and act on that. The
     // helpers too, or our WebView2 would try to share theirs.
     let mut all = vec![pid];
-    all.extend(webview_processes(pid));
+    all.extend(helpers());
     end_and_wait(all);
     Launch::Go
+}
+
+/// Ends what an earlier run of this app left of WebView2. When the app itself is
+/// ended from outside while one of its WebView2 processes is frozen, the others
+/// stay, waiting for that one. A new app is sent to them for its page and waits
+/// as well, without a window to show for it. `folder`: WebView2's data folder.
+/// `patience`: how long an app that is still there gets to finish closing. A
+/// WebView2 that none of its processes holds up gets four times that, since it
+/// may be writing what was set last.
+pub fn clear_leftover_webview(identifier: &str, folder: &Path, patience: Duration) {
+    clear_leftovers(identifier, folder, WEBVIEW, patience);
+}
+
+fn clear_leftovers(identifier: &str, folder: &Path, program: &str, patience: Duration) {
+    let lock = folder.join("lockfile");
+    let start = Instant::now();
+    // normally it is gone before the first look
+    let mut look = start + Duration::from_secs(1);
+    while is_held(&lock) {
+        // Not left over but in use. An app that starts at the same time as we
+        // do has this window before it has a WebView2.
+        if instance_window(identifier).is_some() {
+            return;
+        }
+        if Instant::now() >= look {
+            let left = processes_on(folder, program);
+            if left.is_empty() || starter_runs(&left) {
+                // Not left over either. The window of an app in another session,
+                // as over SSH, cannot be found from here.
+                if start.elapsed() >= patience {
+                    return;
+                }
+            } else if start.elapsed() >= patience * 4 || !frozen_for_good(&left).is_empty() {
+                end_and_wait(left);
+                return;
+            }
+            look = Instant::now() + Duration::from_secs(1);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether the app that started WebView2 still runs. `pids`: all processes of
+/// that WebView2, which start each other.
+fn starter_runs(pids: &[u32]) -> bool {
+    let from_outside = |(pid, parent, _): &(u32, u32, String)| {
+        pids.contains(pid) && !pids.contains(parent)
+    };
+    processes().iter().filter(|p| from_outside(p)).any(|(pid, parent, _)| {
+        let runs = Owned::process(*parent).is_some_and(|p| !p.ends_within(Duration::ZERO));
+        // see descendants()
+        runs && start_time(*parent) <= start_time(*pid)
+    })
+}
+
+/// Whether a running WebView2 has this lock file open: it lets nobody else
+/// write. A file that a power cut left behind can be opened.
+fn is_held(lock: &Path) -> bool {
+    let opened = std::fs::OpenOptions::new().write(true).open(lock);
+    opened.is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
+}
+
+/// Processes of `program` that have `folder` on their command line, as all of
+/// WebView2's have.
+fn processes_on(folder: &Path, program: &str) -> Vec<u32> {
+    let folder = folder.to_string_lossy().to_lowercase();
+    let on_folder = |pid: &u32| {
+        command_line(*pid).is_some_and(|line| line.to_lowercase().contains(&folder))
+    };
+    let all = processes().into_iter();
+    all.filter(|(_, _, name)| name.eq_ignore_ascii_case(program))
+        .map(|(pid, _, _)| pid)
+        .filter(on_folder)
+        .collect()
+}
+
+fn command_line(pid: u32) -> Option<String> {
+    let process = Owned::process(pid)?;
+    // a UNICODE_STRING followed by its text, 64 KB at the most
+    let mut buffer = vec![0u64; 8200];
+    let size = (buffer.len() * 8) as u32;
+    let mut used = 0;
+    unsafe {
+        let out = buffer.as_mut_ptr().cast();
+        let what = ProcessCommandLineInformation;
+        if NtQueryInformationProcess(process.0, what, out, size, &mut used) < 0 {
+            return None;
+        }
+        let text = &*buffer.as_ptr().cast::<UNICODE_STRING>();
+        let chars = std::slice::from_raw_parts(text.Buffer, text.Length as usize / 2);
+        Some(String::from_utf16_lossy(chars))
+    }
 }
 
 /// Ends those of WebView2's processes behind this app that are frozen, whatever
@@ -147,25 +261,32 @@ pub fn end_frozen_helpers() -> bool {
 }
 
 fn end_frozen(pids: &[u32]) -> bool {
-    let suspects = frozen(pids);
-    if suspects.is_empty() {
-        return false;
-    }
-    // a crash snapshot that works is over by the second look
-    std::thread::sleep(Duration::from_secs(1));
-    let frozen = frozen(&suspects);
+    let frozen = frozen_for_good(pids);
     for pid in &frozen {
         end(*pid);
     }
     !frozen.is_empty()
 }
 
-/// Those of `pids` that have every thread suspended.
+/// Those of `pids` that are frozen at a second look too: a crash snapshot that
+/// works is over by then.
+fn frozen_for_good(pids: &[u32]) -> Vec<u32> {
+    let suspects = frozen(pids);
+    if suspects.is_empty() {
+        return suspects;
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    frozen(&suspects)
+}
+
+/// Those of `pids` that have their first thread suspended. Not every thread has
+/// to be: Windows goes on adding some to a frozen process, for work that comes in.
 fn frozen(pids: &[u32]) -> Vec<u32> {
     let all = threads();
     let is_frozen = |pid: &u32| {
-        let mut own = all.iter().filter(|(_, owner)| owner == pid).peekable();
-        own.peek().is_some() && own.all(|(thread, _)| is_suspended(*thread))
+        let own = all.iter().filter(|(_, owner)| owner == pid);
+        let first = own.filter_map(|(thread, _)| Some((thread_start(*thread)?, *thread))).min();
+        first.is_some_and(|(_, thread)| is_suspended(thread))
     };
     pids.iter().copied().filter(is_frozen).collect()
 }
@@ -209,6 +330,20 @@ fn is_suspended(thread: u32) -> bool {
     status >= 0 && count > 0
 }
 
+/// The hidden window that tauri-plugin-single-instance gives a running instance,
+/// and its process. With our identifier in the names, its owner is this app.
+fn instance_window(identifier: &str) -> Option<(HWND, u32)> {
+    let class = wide(&format!("{identifier}-sic"));
+    let title = wide(&format!("{identifier}-siw"));
+    let mut pid = 0;
+    let window = unsafe {
+        let window = FindWindowW(class.as_ptr(), title.as_ptr());
+        GetWindowThreadProcessId(window, &mut pid);
+        window
+    };
+    (!window.is_null() && pid != 0).then_some((window, pid))
+}
+
 /// Whether the thread behind `window` works through its messages.
 fn answers(window: HWND) -> bool {
     let mut result = 0;
@@ -237,7 +372,7 @@ fn shows_main_window(pid: u32) -> bool {
 /// WebView2's processes behind the app `root`. Only those: the browser that a
 /// link was opened in may be a child of the app too.
 fn webview_processes(root: u32) -> Vec<u32> {
-    descendants(root, |name| name.eq_ignore_ascii_case("msedgewebview2.exe"))
+    descendants(root, |name| name.eq_ignore_ascii_case(WEBVIEW))
 }
 
 /// Processes started by `root`, directly or through each other, as long as
@@ -301,13 +436,32 @@ fn threads() -> Vec<(u32, u32)> {
 
 fn start_time(pid: u32) -> Option<u64> {
     let process = Owned::process(pid)?;
+    times(|start, a, b, c| unsafe { GetProcessTimes(process.0, start, a, b, c) })
+}
+
+/// The first of the four times that `ask` gets from Windows.
+fn times(ask: impl FnOnce(&mut FILETIME, &mut FILETIME, &mut FILETIME, &mut FILETIME) -> i32) -> Option<u64> {
     let zero = FILETIME {
         dwLowDateTime: 0,
         dwHighDateTime: 0,
     };
     let (mut start, mut a, mut b, mut c) = (zero, zero, zero, zero);
-    let ok = unsafe { GetProcessTimes(process.0, &mut start, &mut a, &mut b, &mut c) };
+    let ok = ask(&mut start, &mut a, &mut b, &mut c);
     (ok != 0).then_some((start.dwHighDateTime as u64) << 32 | start.dwLowDateTime as u64)
+}
+
+fn thread_start(thread: u32) -> Option<u64> {
+    let thread = Owned::new(unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, thread) })?;
+    times(|start, a, b, c| unsafe { GetThreadTimes(thread.0, start, a, b, c) })
+}
+
+/// How much longer than this process, which has just been started, `pid` runs.
+fn older_than_us(pid: u32) -> Duration {
+    let (Some(us), Some(it)) = (start_time(std::process::id()), start_time(pid)) else {
+        return Duration::MAX;
+    };
+    // in steps of 100 ns
+    Duration::from_nanos(us.saturating_sub(it).saturating_mul(100))
 }
 
 /// Ends a process, without waiting for it to be gone.
@@ -414,6 +568,8 @@ mod tests {
             return;
         };
         let words: Vec<&str> = part.split(' ').collect();
+        // the newest thread, see freeze()
+        std::thread::spawn(|| std::thread::sleep(SECOND * 60));
         match words[0] {
             // the GPU process: owns a window inside a window of another process
             "child" => {
@@ -433,12 +589,12 @@ mod tests {
                     "healthy" => assert!(!pump(SECOND * 2, || !gpu.alive()), "ended a running process"),
                     // the window stays open: the frozen process must go
                     "open" => {
-                        gpu.freeze();
+                        freeze(gpu.0.id());
                         assert!(pump(SECOND * 3, || !gpu.alive()), "still frozen");
                     }
                     // the window closes: destroying it must not hang
                     "closing" => {
-                        gpu.freeze();
+                        freeze(gpu.0.id());
                         guard.closing(SECOND * 20);
                         unsafe { DestroyWindow(root as _) };
                     }
@@ -446,7 +602,7 @@ mod tests {
                     "on-demand" => {
                         let mut other = Helper::start(&format!("child {root}"));
                         assert!(!end_frozen(&[gpu.0.id(), other.0.id()]), "ended a running one");
-                        gpu.freeze();
+                        freeze(gpu.0.id());
                         assert!(end_frozen(&[gpu.0.id(), other.0.id()]));
                         assert!(pump(SECOND * 2, || !gpu.alive()) && other.alive());
                     }
@@ -460,11 +616,40 @@ mod tests {
                 drop(gpu);
                 std::process::exit(7);
             }
+            // WebView2's browser process: keeps the lock file of its folder open;
+            // the folder is also on its command line
+            "browser" => {
+                use std::os::windows::fs::OpenOptionsExt;
+                let folder = std::env::var("MDR_STUCK_FOLDER").unwrap();
+                let lock = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .share_mode(1) // FILE_SHARE_READ
+                    .custom_flags(0x0400_0000) // FILE_FLAG_DELETE_ON_CLOSE
+                    .open(Path::new(&folder).join("lockfile"))
+                    .unwrap();
+                println!("ready");
+                std::thread::sleep(Duration::from_millis(words[1].parse().unwrap()));
+                std::fs::write(Path::new(&folder).join("closed"), "").unwrap();
+                drop(lock);
+                std::process::exit(7);
+            }
+            // an app that ends before its WebView2 does
+            "gone" => {
+                let folder = std::env::var("MDR_STUCK_FOLDER").unwrap();
+                std::mem::forget(Helper::start_in(&words[1..].join(" "), Path::new(&folder)));
+                println!("ready");
+                std::process::exit(7);
+            }
             // a running instance: its single-instance window and its main window
             "instance" => {
                 make_window(&format!("{}-sic", words[1]), &format!("{}-siw", words[1]), WS_POPUP, 0);
                 let shown = if words[2] == "shown" { WS_VISIBLE } else { 0 };
                 let main = make_window("Tauri Window", "doc", WS_POPUP | shown, 0);
+                let gpu = (words[2] == "frozen").then(|| Helper::start(&format!("child {main}")));
+                if let Some(gpu) = &gpu {
+                    freeze(gpu.0.id());
+                }
                 println!("ready");
                 if words[2] == "soon" {
                     pump(Duration::from_millis(600), || false);
@@ -480,15 +665,35 @@ mod tests {
         }
     }
 
+    /// What a crash handler leaves behind when it dies in the middle. A thread
+    /// that Windows has added since then runs: seen in WebView2's GPU process
+    /// 3.6 s after it was frozen.
+    fn freeze(pid: u32) {
+        let mut own: Vec<u32> = threads().into_iter().filter(|(_, o)| *o == pid).map(|(t, _)| t).collect();
+        own.sort_by_key(|thread| thread_start(*thread));
+        own.pop();
+        for thread in own {
+            let thread = Owned(unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, thread) });
+            unsafe { SuspendThread(thread.0) };
+        }
+    }
+
     struct Helper(Child);
 
     impl Helper {
         /// Starts a helper and answers messages until it is ready: creating a
         /// child window needs the thread of the parent window to answer.
         fn start(part: &str) -> Self {
+            Self::start_in(part, Path::new("-"))
+        }
+
+        /// `folder` is passed on, and put on the command line as WebView2 does.
+        fn start_in(part: &str, folder: &Path) -> Self {
             let mut child = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "stuck::tests::helper_process", "--ignored", "--nocapture"])
+                .arg(folder)
                 .env("MDR_STUCK_HELPER", part)
+                .env("MDR_STUCK_FOLDER", folder)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()
@@ -505,16 +710,6 @@ mod tests {
             let helper = Helper(child);
             assert!(pump(SECOND * 10, || rx.try_recv().is_ok()), "helper not ready");
             helper
-        }
-
-        /// What a crash handler leaves behind when it dies in the middle.
-        fn freeze(&self) {
-            for (thread, owner) in threads() {
-                if owner == self.0.id() {
-                    let thread = Owned(unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, thread) });
-                    unsafe { SuspendThread(thread.0) };
-                }
-            }
         }
 
         fn alive(&mut self) -> bool {
@@ -569,12 +764,16 @@ mod tests {
         assert_eq!(app("blocked", SECOND * 6), Some(1));
     }
 
+    /// A launch beside an instance that has been running for a while.
+    fn launch(identifier: &str, end_it: impl FnOnce() -> bool) -> Launch {
+        clear_stuck_instance(identifier, SECOND / 2, Duration::ZERO, end_it)
+    }
+
     #[test]
     fn a_launch_leaves_an_answering_instance_alone() {
         let id = unique("answering");
         let mut other = Helper::start(&format!("instance {id} shown answering"));
-        let launch = clear_stuck_instance(&id, Duration::from_millis(500), || panic!("asked"));
-        assert_eq!(launch, Launch::Go);
+        assert_eq!(launch(&id, || panic!("asked")), Launch::Go);
         assert!(other.alive());
     }
 
@@ -582,8 +781,7 @@ mod tests {
     fn a_launch_ends_a_stuck_instance_whose_window_is_already_closed() {
         let id = unique("closed");
         let mut other = Helper::start(&format!("instance {id} hidden stuck"));
-        let launch = clear_stuck_instance(&id, Duration::from_millis(500), || panic!("asked"));
-        assert_eq!(launch, Launch::Go);
+        assert_eq!(launch(&id, || panic!("asked")), Launch::Go);
         assert!(!other.alive());
     }
 
@@ -593,18 +791,30 @@ mod tests {
     fn a_launch_ends_an_instance_that_answers_but_has_closed_its_window() {
         let id = unique("closed-answering");
         let mut other = Helper::start(&format!("instance {id} hidden answering"));
-        let launch = clear_stuck_instance(&id, Duration::from_millis(500), || panic!("asked"));
-        assert_eq!(launch, Launch::Go);
+        assert_eq!(launch(&id, || panic!("asked")), Launch::Go);
         assert!(!other.alive());
     }
 
+    /// Here it takes longer to start than a running one gets to answer.
     #[test]
     fn a_launch_waits_for_an_instance_that_is_still_starting() {
         let id = unique("starting");
         let mut other = Helper::start(&format!("instance {id} soon answering"));
-        let launch = clear_stuck_instance(&id, SECOND * 5, || panic!("asked"));
+        let launch = clear_stuck_instance(&id, SECOND / 10, SECOND * 30, || panic!("asked"));
         assert_eq!(launch, Launch::Go);
         assert!(other.alive());
+    }
+
+    #[test]
+    fn a_new_instance_that_hangs_on_a_frozen_process_is_not_waited_for() {
+        let id = unique("frozen");
+        let mut other = Helper::start(&format!("instance {id} frozen answering"));
+        let t = Instant::now();
+        let ask = || panic!("asked");
+        let launch = clear_instance(&id, &this_program(), SECOND / 2, SECOND * 30, ask);
+        assert_eq!(launch, Launch::Go);
+        assert!(!other.alive());
+        assert!(t.elapsed() < SECOND * 3);
     }
 
     #[test]
@@ -616,16 +826,98 @@ mod tests {
     fn a_launch_asks_before_ending_a_stuck_instance_with_a_window() {
         let id = unique("shown");
         let mut other = Helper::start(&format!("instance {id} shown stuck"));
-        assert_eq!(clear_stuck_instance(&id, Duration::from_millis(500), || false), Launch::Stop);
+        assert_eq!(launch(&id, || false), Launch::Stop);
         assert!(other.alive(), "ended although the user said no");
-        assert_eq!(clear_stuck_instance(&id, Duration::from_millis(500), || true), Launch::Go);
+        assert_eq!(launch(&id, || true), Launch::Go);
         assert!(!other.alive());
+    }
+
+    fn this_program() -> String {
+        let exe = std::env::current_exe().unwrap();
+        exe.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    /// A browser process on `folder` that lives for `ms`, and its app, which has
+    /// ended. When the app goes out of scope, it takes the browser process along.
+    fn left_behind(folder: &Path, ms: u32) -> (Helper, u32) {
+        let mut app = Helper::start_in(&format!("gone browser {ms}"), folder);
+        assert!(app.ended(SECOND * 5).is_some());
+        let left = processes_on(folder, &this_program());
+        assert_eq!(left.len(), 1);
+        (app, left[0])
+    }
+
+    /// The app was ended from outside while its GPU process was frozen: the
+    /// browser process stays, and would keep a new app waiting for its page.
+    #[test]
+    fn a_launch_ends_a_frozen_webview_left_behind_by_an_ended_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_app, left) = left_behind(dir.path(), 60_000);
+        freeze(left);
+        let other = tempfile::tempdir().unwrap();
+        let mut unrelated = Helper::start_in("browser 60000", other.path());
+        freeze(unrelated.0.id());
+        let t = Instant::now();
+        clear_leftovers(&unique("left"), dir.path(), &this_program(), SECOND * 10);
+        assert!(!dir.path().join("lockfile").exists());
+        assert!(t.elapsed() < SECOND * 4);
+        assert!(unrelated.alive(), "ended the WebView2 of another program");
+    }
+
+    #[test]
+    fn a_webview_that_is_slow_to_close_gets_the_time_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_app, _) = left_behind(dir.path(), 2500);
+        clear_leftovers(&unique("slow"), dir.path(), &this_program(), SECOND);
+        assert!(!dir.path().join("lockfile").exists(), "did not wait for it");
+        assert!(dir.path().join("closed").exists(), "ended by force");
+    }
+
+    #[test]
+    fn a_webview_that_never_closes_is_ended_at_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_app, _) = left_behind(dir.path(), 60_000);
+        clear_leftovers(&unique("never"), dir.path(), &this_program(), SECOND / 4);
+        assert!(!dir.path().join("lockfile").exists());
+    }
+
+    /// An app that cannot be seen from here, as it runs in another session.
+    #[test]
+    fn a_webview_whose_app_still_runs_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut browser = Helper::start_in("browser 60000", dir.path());
+        freeze(browser.0.id());
+        clear_leftovers(&unique("unseen"), dir.path(), &this_program(), SECOND / 2);
+        assert!(browser.alive());
+    }
+
+    #[test]
+    fn the_webview_of_a_running_instance_is_left_alone() {
+        let id = unique("running");
+        let dir = tempfile::tempdir().unwrap();
+        let mut instance = Helper::start(&format!("instance {id} shown answering"));
+        let mut browser = Helper::start_in("browser 60000", dir.path());
+        let t = Instant::now();
+        clear_leftovers(&id, dir.path(), &this_program(), SECOND * 2);
+        assert!(t.elapsed() < SECOND, "waited for a running instance");
+        assert!(browser.alive() && instance.alive());
+    }
+
+    #[test]
+    fn a_lock_file_that_nobody_holds_does_not_delay_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Instant::now();
+        clear_leftovers(&unique("none"), dir.path(), &this_program(), SECOND * 3);
+        // what a power cut leaves
+        std::fs::write(dir.path().join("lockfile"), "").unwrap();
+        clear_leftovers(&unique("stale"), dir.path(), &this_program(), SECOND * 3);
+        assert!(t.elapsed() < SECOND / 2);
     }
 
     #[test]
     fn a_launch_with_nothing_running_just_starts() {
         let t = Instant::now();
-        assert_eq!(clear_stuck_instance(&unique("none"), SECOND * 5, || panic!("asked")), Launch::Go);
+        assert_eq!(launch(&unique("none"), || panic!("asked")), Launch::Go);
         assert!(t.elapsed() < Duration::from_millis(200));
     }
 }

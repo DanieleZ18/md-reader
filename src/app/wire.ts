@@ -15,14 +15,17 @@ import {
   toggleSidebar,
   ui,
 } from '../state/ui'
-import { confirmDialog } from '../ui/Dialog'
+import { confirmDialog, confirmDialogOpen } from '../ui/Dialog'
 import {
+  openFiles,
   openFolderViaDialog,
   openViaDialog,
   pickSavePath,
-  reportOpenResult,
   saveCurrentDoc,
+  savePickerOpen,
 } from '../ui/actions'
+import { focusOnceReady, inputsSoFar } from '../ui/focusDocument'
+import { tellingName } from '../lib/paths'
 
 /** what the wiring needs from the window it runs in */
 export interface AppHost {
@@ -52,31 +55,49 @@ export function wireApp(o: {
   const workspace = createWorkspace(files, o.session, () => store.current()?.path ?? null)
   ui.registerWorkspace(workspace)
 
-  // recently viewed files
-  let lastViewed: string | null = null
-  store.subscribe(() => {
-    const p = store.current()?.path ?? null
-    if (p !== null && p !== lastViewed) {
-      lastViewed = p
-      workspace.noteFileViewed(p)
-    }
-  })
-
   // link clicks and image display URLs resolve against the doc's directory
   editor.setLinkHandler((docId, href) => {
     const t = classifyLink(docId !== null ? store.get(docId)?.path : null, href)
     if (t.kind === 'http') {
       host.openExternal(t.url)
     } else if (t.kind === 'local') {
-      void store.open(t.path).then(reportOpenResult)
+      void openFiles([t.path])
     }
   })
-  editor.setResolver((docId, url) => {
+  const imageUrl = (docId: string | null, url: string) => {
     const t = classifyImage(docId !== null ? store.get(docId)?.path : null, url)
     if (t.kind === 'remote') return remoteImagePlaceholder(url)
     if (t.kind === 'local') return host.assetUrl(t.path)
     return url
+  }
+  editor.setResolver(imageUrl)
+
+  let lastViewed: string | null = null
+  let paths = new Map<string, string | null>()
+  store.subscribe(() => {
+    const { docs } = store.snapshot()
+    const current = store.current()?.path ?? null
+    const known = paths
+    paths = new Map(docs.map((d) => [d.id, d.path]))
+    const changed = docs.filter((d) => d.path !== null && known.get(d.id) !== d.path)
+
+    // recent files: also those that came late and stay behind the one in front
+    const behind = changed.filter((d) => d.path !== current)
+    for (const d of behind) workspace.noteFileViewed(d.path!)
+    if (current !== null && (current !== lastViewed || behind.length > 0)) {
+      lastViewed = current
+      workspace.noteFileViewed(current)
+    }
+
+    // saved under a new name: the tree may not list the file yet, and relative
+    // images are looked for in its new folder
+    if (changed.some((d) => known.has(d.id))) {
+      void workspace.refresh()
+      editor.setResolver(imageUrl)
+    }
   })
+
+  editor.setNoticeHandler((message) => ui.set({ message }))
 
   // edits: unsaved mark right away, outline a moment later
   let outlineTimer: ReturnType<typeof setTimeout> | undefined
@@ -111,6 +132,55 @@ export function wireApp(o: {
 
 let globalHandlersInstalled = false
 
+// Something else is opened instead of a file from quick open: it closes, or it
+// would lie above the new document without the keyboard.
+const leaveQuickOpen = () => ui.set({ quickOpen: false })
+
+function newDocument() {
+  leaveQuickOpen()
+  const doc = ui.get().store?.newUntitled()
+  if (doc) void focusOnceReady(doc.id)
+}
+
+async function openFromKeyboard() {
+  leaveQuickOpen()
+  const shown = () => ui.get().store?.current()?.id
+  const before = shown()
+  // the window takes no input while the system's dialog is open
+  const since = inputsSoFar()
+  await openViaDialog()
+  const id = shown()
+  if (id !== undefined && id !== before) void focusOnceReady(id, since)
+}
+
+function openFolderFromKeyboard() {
+  leaveQuickOpen()
+  return openFolderViaDialog()
+}
+
+/** what an app shortcut does, null for any other key */
+function shortcut(e: KeyboardEvent): (() => unknown) | null {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return null
+  switch (e.code) {
+    case 'KeyP':
+      return e.shiftKey ? null : toggleQuickOpen
+    case 'KeyO':
+      return e.shiftKey ? openFolderFromKeyboard : openFromKeyboard
+    case 'KeyS':
+      return saveCurrentDoc
+    case 'KeyN':
+      return e.shiftKey ? null : newDocument
+    case 'Backslash':
+      return e.shiftKey ? null : toggleSidebar
+    case 'Comma':
+      return toggleSettings
+    case 'KeyF':
+      return toggleFind
+    default:
+      return null
+  }
+}
+
 /**
  * Shortcuts and the context-menu rule. They act on whatever store the UI
  * state currently holds, so one set of listeners serves the page.
@@ -122,39 +192,20 @@ function installGlobalHandlers() {
   window.addEventListener(
     'keydown',
     (e) => {
-      const mod = e.ctrlKey || e.metaKey
-      if (e.repeat) return
       // a reload would throw away unsaved edits
-      if (e.code === 'F5' || (mod && e.code === 'KeyR')) {
+      if (e.code === 'F5' || ((e.ctrlKey || e.metaKey) && e.code === 'KeyR')) {
         e.preventDefault()
         return
       }
-      if (!mod || e.altKey) return
-      if (e.code === 'KeyP' && !e.shiftKey) {
-        e.preventDefault()
-        toggleQuickOpen()
-      } else if (e.code === 'KeyO' && e.shiftKey) {
-        e.preventDefault()
-        void openFolderViaDialog()
-      } else if (e.code === 'KeyO' && !e.shiftKey) {
-        e.preventDefault()
-        void openViaDialog()
-      } else if (e.code === 'KeyS') {
-        e.preventDefault()
-        void saveCurrentDoc()
-      } else if (e.code === 'KeyN' && !e.shiftKey) {
-        e.preventDefault()
-        ui.get().store?.newUntitled()
-      } else if (!e.shiftKey && e.code === 'Backslash') {
-        e.preventDefault()
-        toggleSidebar()
-      } else if (e.code === 'Comma') {
-        e.preventDefault()
-        toggleSettings()
-      } else if (e.code === 'KeyF') {
-        e.preventDefault()
-        toggleFind()
-      }
+      const run = shortcut(e)
+      if (!run) return
+      e.preventDefault()
+      // a key held down must not open and close a panel again and again
+      if (e.repeat) return
+      // nothing behind a dialog reacts; the settings can still be closed
+      if (confirmDialogOpen()) return
+      if (ui.get().settingsOpen && run !== toggleSettings) return
+      void run()
     },
     true,
   )
@@ -174,7 +225,7 @@ function installGlobalHandlers() {
 /** files and folders dropped onto the window */
 export async function openDropped(
   paths: string[],
-  o: { files: FileApi; store: DocumentStore; workspace: Workspace },
+  o: { files: FileApi; workspace: Workspace },
 ): Promise<void> {
   const isDoc = (p: string) => /\.(md|markdown)$/i.test(p)
   const docs = paths.filter(isDoc)
@@ -190,7 +241,7 @@ export async function openDropped(
     return
   }
   ui.set({ message: '' })
-  docs.forEach((p) => void o.store.open(p).then(reportOpenResult))
+  void openFiles(docs)
   if (dir !== null) {
     void o.workspace.openFolder(dir)
     showFilesSidebar()
@@ -201,13 +252,19 @@ export const unsavedDocs = (store: DocumentStore) => store.snapshot().docs.filte
 
 /**
  * Whether the window may close: yes when nothing is unsaved, otherwise the
- * user's answer — "save all" counts only if every save went through.
+ * user's answer — "save all" counts only if every save went through. While a
+ * question or the system's save dialog is on screen already, that one has to be
+ * answered first. A save that hangs is no reason to refuse: the window could never be closed.
  */
 export async function askBeforeClose(store: DocumentStore): Promise<boolean> {
   const dirty = unsavedDocs(store)
   if (dirty.length === 0) return true
+  if (confirmDialogOpen() || savePickerOpen()) return false
   const choice = await confirmDialog({
-    title: dirty.length === 1 ? `“${dirty[0].name}”还没保存` : `有 ${dirty.length} 个文件还没保存`,
+    title:
+      dirty.length === 1
+        ? `“${tellingName(dirty[0], store.snapshot().docs)}”还没保存`
+        : `有 ${dirty.length} 个文件还没保存`,
     text: '关闭前要保存吗？',
     primary: '保存全部',
     secondary: '不保存',

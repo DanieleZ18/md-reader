@@ -102,7 +102,8 @@ export function toggleFind() {
 }
 
 export function toggleSettings() {
-  ui.set({ settingsOpen: !state.settingsOpen })
+  // quick open lies below the settings and would hold on to the keyboard
+  ui.set(state.settingsOpen ? { settingsOpen: false } : { settingsOpen: true, quickOpen: false })
 }
 
 export function useUi(): UiState {

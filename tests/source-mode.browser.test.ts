@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
 import { mountApp } from './mountApp'
 import { page } from 'vitest/browser'
 import { splitBlocks } from '../src/lib/sourceMap'
@@ -23,6 +23,9 @@ const CANDIDATES: Record<string, string> = {
   'deflist': 'Term\n:   def one\n\n:   def two\n',
   'footnote-inline-block': '[^a]\n\n[^a]: line\n  continuation\n',
 }
+
+// the next app must be the only one on the page
+afterEach(() => document.querySelectorAll('#root').forEach((r) => r.remove()))
 
 describe('source mode', () => {
   test('probe: which constructs are unalignable', async () => {
@@ -67,5 +70,70 @@ describe('source mode', () => {
     expect(changed.length).toBe(1)
     expect(changed[0][1]).toContain('⟦X⟧')
     expect(store.get(r.id)!.dirty).toBe(false)
+  }, 60_000)
+
+  test('a text too deep for the editor is shown as source, and the one before stays whole', async () => {
+    const { store, files, editor } = await mountApp({ markdown: 'one\n', name: 'a.md' })
+    const a = store.current()!.id
+    const deep = '>'.repeat(3000) + ' a\n'
+    files.put('D:\\test\\deep.md', deep)
+    const r = await store.open('D:\\test\\deep.md')
+    if (!('id' in r)) throw new Error('open failed')
+    await store.ready(r.id)
+    expect(store.current()).toMatchObject({ id: r.id, mode: 'source' })
+    const area = () => document.querySelector<HTMLTextAreaElement>('textarea.mdr-source')
+    await waitFor(() => area()?.value === deep)
+    store.activate(a)
+    const view = editor.view()
+    view.dispatch(view.state.tr.insertText('typed ', 1))
+    expect(await store.save(a)).toBe(true)
+    expect(files.text('D:\\test\\a.md')).toBe('typed one\n')
+    // another program writes such a text into the open file
+    files.put('D:\\test\\a.md', deep)
+    files.fireChanged('D:\\test\\a.md', 'modified')
+    await waitFor(() => area()?.value === deep)
+    expect(store.get(a)).toMatchObject({ mode: 'source', external: 'none', dirty: false })
+  }, 60_000)
+
+  test('reading position and selection survive a reload and a visit to another document', async () => {
+    await page.viewport(1200, 800)
+    const { store, files } = await mountApp()
+    const text = '[x]: /url\n\n' + Array.from({ length: 300 }, (_, i) => `line ${i}`).join('\n') + '\n'
+    const show = async (path: string) => {
+      const r = await store.open(path)
+      if (!('id' in r)) throw new Error('open failed')
+      await store.ready(r.id)
+      return r.id
+    }
+    files.put('D:\\test\\long.md', text)
+    files.put('D:\\test\\rich.md', 'plain\n')
+    files.files.set('D:\\test\\ansi.md', { bytes: new Uint8Array([0x41, 0x80, 0x81]), mtimeMs: 1 })
+    const id = await show('D:\\test\\long.md')
+    const areas = () => [...document.querySelectorAll<HTMLTextAreaElement>('textarea.mdr-source')]
+    const area = () => areas()[areas().length - 1]
+    await waitFor(() => areas().length > 0)
+    const place = () => {
+      const el = area()
+      return [el.scrollTop, el.selectionStart, el.selectionEnd, document.activeElement === el]
+    }
+    area().focus()
+    area().setSelectionRange(40, 60)
+    area().scrollTop = 2000
+    expect(place()).toEqual([2000, 40, 60, true])
+
+    // another program appends a line
+    files.put('D:\\test\\long.md', text + 'more\n')
+    files.fireChanged('D:\\test\\long.md', 'modified')
+    await waitFor(() => areas().length > 0 && area().value.endsWith('more\n'))
+    expect(place()).toEqual([2000, 40, 60, true])
+
+    // by way of a formatted document, and of another one shown as source
+    for (const other of ['rich.md', 'ansi.md']) {
+      await show(`D:\\test\\${other}`)
+      await waitFor(() => areas().length === 0 || area().value.length < 10)
+      store.activate(id)
+      await waitFor(() => areas().length > 0 && area().value.length > 10)
+      expect(place().slice(0, 3)).toEqual([2000, 40, 60])
+    }
   }, 60_000)
 })

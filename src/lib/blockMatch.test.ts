@@ -59,6 +59,9 @@ describe('matchBlocks', () => {
     // baseline block, not with the one that was edited away
     expect(matchBlocks(['changed', 'same'], ['same', 'same'])).toEqual([null, 1])
     expect(matchBlocks(['same', 'changed'], ['same', 'same'])).toEqual([0, null])
+    // and so do the look-alikes between several edits
+    const current = ['new', 'same', 'same', 'other', 'same', 'last']
+    expect(matchBlocks(current, Array(6).fill('same'))).toEqual([null, 1, 2, null, 4, null])
   })
 
   test('finds a longest common subsequence on random lists', () => {
@@ -79,7 +82,7 @@ describe('matchBlocks', () => {
   })
 
   test('past the edit budget the differing region stays unpaired, the ends stay paired', () => {
-    const base = ['head', 'a', 'b', 'c', 'd', 'tail']
+    const base = ['head', 'a', 'b', 'c', 'tail']
     const current = ['head', 'w', 'b', 'x', 'y', 'tail']
     expect(matchBlocks(current, base, { tableMaxCells: 0, maxEdits: 3 })).toEqual([
       0,
@@ -87,7 +90,7 @@ describe('matchBlocks', () => {
       null,
       null,
       null,
-      5,
+      4,
     ])
     expect(matchBlocks(current, base, { tableMaxCells: 0, maxEdits: 100 })).toEqual([
       0,
@@ -95,7 +98,7 @@ describe('matchBlocks', () => {
       2,
       null,
       null,
-      5,
+      4,
     ])
   })
 

@@ -16,6 +16,8 @@ export class MemoryFiles implements FileApi {
   reads = 0
   writes: { path: string; bytes: Uint8Array }[] = []
   failWrites = false
+  /** folders that are gone: a new file cannot be created in them */
+  goneDirs: string[] = []
   private clock = 0
   private listeners: ((e: { path: string; kind: 'modified' | 'removed' }) => void)[] = []
 
@@ -49,6 +51,7 @@ export class MemoryFiles implements FileApi {
   async writeFileAtomic(path: string, bytes: Uint8Array) {
     this.writes.push({ path, bytes })
     if (this.failWrites) throw new Error('io fail')
+    if (this.goneDirs.some((d) => relUnder(path, d) !== null)) throw new Error('os error 3')
     this.files.set(path, { bytes, mtimeMs: ++this.clock })
     return { mtimeMs: this.clock, size: bytes.length }
   }
@@ -86,6 +89,7 @@ export class MemoryFiles implements FileApi {
   }
   async pathKind(path: string): Promise<PathKind> {
     if (this.files.has(path)) return 'file'
+    if (/^[a-z]:[\\/]?$/i.test(path)) return 'dir'
     for (const p of this.files.keys()) {
       if (relUnder(p, path) !== null) return 'dir'
     }
@@ -105,7 +109,10 @@ export class MemoryFiles implements FileApi {
     }
     return out
   }
-  async watchFile() {}
+  // like the real watcher, which reports a file once when it gets watched
+  async watchFile(path: string) {
+    setTimeout(() => this.fireChanged(path, this.files.has(path) ? 'modified' : 'removed'), 0)
+  }
   async unwatchFile() {}
   fireChanged(path: string, kind: 'modified' | 'removed') {
     for (const l of this.listeners) l({ path, kind })

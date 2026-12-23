@@ -172,7 +172,7 @@ describe('image paragraphs', () => {
     expect(written).toContain('![标志](./a.png "标题")')
   }, 60_000)
 
-  test('external reload keeps the scroll position of the current doc', async () => {
+  test('external reload keeps the text at the top of the current doc in its place', async () => {
     await page.viewport(1200, 800)
     const md =
       Array.from(
@@ -195,15 +195,24 @@ describe('image paragraphs', () => {
       }
       return document.scrollingElement as HTMLElement
     }
+    // not the offset in pixels: blocks get their real heights a little later
+    const top = () => {
+      const edge = scroller().getBoundingClientRect().top
+      const el = [...editor.view().dom.children].find((x) => x.getBoundingClientRect().bottom > edge + 1)!
+      return { text: el.textContent, y: Math.round(el.getBoundingClientRect().top - edge) }
+    }
     scroller().scrollTop = scroller().scrollHeight / 2
-    const before = scroller().scrollTop
-    expect(before).toBeGreaterThan(100)
+    await sleep(100)
+    const before = top()
+    expect(before.text).not.toContain('para number 0 ')
 
     // external modify on a clean doc → silent reload, no jump
     files.put('D:\save\scroll.md', md.replace('para number 0', 'para number ZERO'))
     files.fireChanged('D:\save\scroll.md', 'modified')
     await waitFor(() => editor.view().state.doc.textContent.includes('ZERO'))
-    expect(Math.abs(scroller().scrollTop - before)).toBeLessThanOrEqual(1)
+    await sleep(100)
+    expect(top().text).toBe(before.text)
+    expect(Math.abs(top().y - before.y)).toBeLessThanOrEqual(1)
     expect(store.get(r.id)!.external).toBe('none')
     expect(store.get(r.id)!.dirty).toBe(false)
   }, 60_000)

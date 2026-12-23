@@ -314,10 +314,17 @@ body {
   font-size: 12.5px;
   color: var(--mdr-muted);
   pointer-events: none;
-  max-width: 60%;
+  /* centred, so the window buttons on the right count twice */
+  max-width: min(60%, calc(100% - 292px));
+  white-space: nowrap;
+}
+
+.mdr-doc-title .name {
+  /* for its tooltip; it moves the window like the strip behind it */
+  pointer-events: auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .mdr-cap {
@@ -396,6 +403,15 @@ body {
   background: var(--mdr-hover);
   border-bottom: 1px solid var(--mdr-border);
   color: var(--mdr-text);
+}
+
+/* the document and the find bar over it */
+.mdr-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
 }
 
 .mdr-scroll {
@@ -626,14 +642,18 @@ body {
   text-decoration: none;
 }
 
-/* Crepe renders markers as SVGs in a .label-wrapper; one 24px gutter per level */
+/* Crepe renders markers as SVGs in a .label-wrapper; one gutter per level, 24px
+   at the default size. It grows with the text, as the numbers do. */
 .milkdown .ProseMirror .milkdown-list-item-block li.list-item {
   gap: 4px;
 }
 
 .milkdown .ProseMirror .milkdown-list-item-block li .label-wrapper {
   height: calc(var(--mdr-font-size) * var(--mdr-line-height) * var(--mdr-scale));
-  width: 20px;
+  width: auto;
+  min-width: max(24px, 1.5em);
+  margin-right: -4px;
+  padding-right: 4px;
   flex: none;
 }
 
@@ -663,9 +683,14 @@ body {
 .milkdown .ProseMirror .milkdown-list-item-block li .label-wrapper .label.ordered {
   font-size: 0.875em; /* 14px */
   font-variant-numeric: tabular-nums;
-  text-align: right;
+  white-space: nowrap;
   color: var(--mdr-muted);
-  padding-right: 2px;
+  /* two digits fit if they reach a little to the left of the column; longer
+     numbers push their own text aside */
+  width: auto;
+  min-width: calc(100% + 4px);
+  margin-left: -4px;
+  justify-content: flex-end;
 }
 
 .milkdown .ProseMirror .milkdown-list-item-block li .label-wrapper .checked svg,
@@ -689,6 +714,11 @@ body {
   color: var(--mdr-code-text);
   border-radius: 5px;
   padding: 0.12em 0.36em;
+  /* Crepe's inline-block is never narrower than its longest word */
+  display: inline;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 .milkdown .editor.ProseMirror pre code {
@@ -703,6 +733,11 @@ body {
   padding: 2px 0 2px 16px;
   margin: 16px 0;
   color: var(--mdr-muted);
+}
+
+/* Crepe's own bar, next to the border above */
+.milkdown .editor.ProseMirror blockquote::before {
+  content: none;
 }
 
 .milkdown .editor.ProseMirror table {
@@ -900,11 +935,24 @@ body {
   margin-left: 5px;
 }
 
-/* Paint containment on the top-level block would clip the open language menu. */
-.milkdown .editor.ProseMirror > :has(.language-button[data-expanded='true']) {
+/* Paint containment on the top-level block would clip the open language menu and
+   the menu above a table column. Layout containment stays: without it the margins
+   inside the block collapse and the text jumps. Paragraphs are left out, so that
+   :has() has nothing to search in most of a long document. */
+.milkdown .editor.ProseMirror
+  > :is(.milkdown-code-block, .milkdown-table-block, ul, ol, blockquote):has(
+    .language-button[data-expanded='true'],
+    .cell-handle .button-group[data-show='true']
+  ) {
   content-visibility: visible;
+  contain: layout;
   position: relative;
   z-index: 1;
+}
+
+/* nothing above the first block but the edge of the window: open downwards */
+.milkdown .editor.ProseMirror > .milkdown-table-block:first-child [data-role='col-drag-handle'] .button-group {
+  top: 16px;
 }
 
 .milkdown .editor.ProseMirror .milkdown-code-block .language-picker {
@@ -1046,6 +1094,16 @@ body {
   background: var(--mdr-hover);
 }
 
+/* Crepe paints these icons in its outline colour, here a hairline. Not set on
+   :root: the virtual cursor takes the same colour and would show as a second caret. */
+.milkdown .milkdown-toolbar,
+.milkdown .milkdown-slash-menu,
+.milkdown .milkdown-link-preview,
+.milkdown .milkdown-link-edit,
+.milkdown .milkdown-table-block .handle {
+  --crepe-color-outline: var(--mdr-muted);
+}
+
 /* Both actions must fit inside the 56px document gutter even at minimum width. */
 .mdr-editor-slot .milkdown .milkdown-block-handle .operation-item {
   display: grid;
@@ -1070,10 +1128,11 @@ body {
   display: none;
 }
 
-/* off-screen rendering for long documents */
+/* off-screen rendering for long documents; the margin is for list numbers */
 .milkdown .ProseMirror > * {
   content-visibility: auto;
   contain-intrinsic-size: auto 120px;
+  overflow-clip-margin: 4px;
 }
 
 /* ---------- task 5: documents ---------- */
@@ -1093,6 +1152,7 @@ body {
 }
 
 .mdr-dirty-dot {
+  flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -1104,6 +1164,22 @@ body {
 
 .mdr-row .name {
   flex: 1;
+}
+
+/* the folder of a file whose name is open twice; it gives way to the name */
+.mdr-row-dir {
+  flex: 1 1 0;
+  min-width: 48px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--mdr-muted);
+}
+
+.mdr-row:has(.mdr-row-dir) .name {
+  flex: 0 1 auto;
 }
 
 .mdr-row-dot {
@@ -1232,6 +1308,7 @@ body {
   line-height: 1.6;
   color: var(--mdr-text);
   resize: none;
+  field-sizing: content;
   overflow: hidden;
   outline: none;
 }
@@ -1528,6 +1605,8 @@ body {
   max-width: 92vw;
   max-height: 82vh;
   overflow-y: auto;
+  /* holds the keyboard until one of its controls does */
+  outline: none;
 }
 
 .mdr-settings-group {
@@ -1625,7 +1704,12 @@ body {
   font-size: 13px;
 }
 
-.mdr-theme-fallback {
+.mdr-settings-error {
+  scroll-margin-bottom: 14px;
+}
+
+.mdr-theme-fallback,
+.mdr-settings-error {
   margin-top: 4px;
   font-size: 12px;
   color: var(--mdr-danger);
@@ -1711,25 +1795,37 @@ body {
 
 /* ---------- find bar ---------- */
 
+:root {
+  --mdr-find: var(--mdr-selection);
+  --mdr-find-current: color-mix(in srgb, var(--mdr-accent) 45%, transparent);
+}
+
 ::highlight(mdr-find) {
-  background-color: var(--mdr-selection);
+  background-color: var(--mdr-find);
 }
 
 ::highlight(mdr-find-current) {
-  background-color: color-mix(in srgb, var(--mdr-accent) 45%, transparent);
+  background-color: var(--mdr-find-current);
   color: var(--mdr-text);
+}
+
+/* matches in a text area are backgrounds, see areaMatches.ts */
+.mdr-source,
+.mdr-fm-text {
+  background-repeat: no-repeat;
+  background-attachment: local;
 }
 
 .mdr-findbar {
   position: absolute;
-  top: 48px;
+  top: 8px;
   right: 20px;
   z-index: 30;
   display: flex;
   align-items: center;
   gap: 4px;
   padding: 6px 8px;
-  background: var(--mdr-sidebar-bg);
+  background: var(--mdr-doc-bg);
   border: 1px solid var(--mdr-border);
   border-radius: var(--mdr-radius);
   box-shadow: var(--mdr-shadow);
@@ -1770,4 +1866,51 @@ body {
 
 .mdr-find-btn .mdr-icon {
   font-size: 12px;
+}
+
+/* ---------- high contrast ---------- */
+
+/* Windows replaces all background colours, so what they mark needs a line */
+@media (forced-colors: active) {
+  .mdr-seg button.on,
+  .mdr-row.current,
+  .mdr-outline-row.active,
+  .mdr-quickrow.sel,
+  .mdr-theme-row.on {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .mdr-theme-swatch {
+    forced-color-adjust: none;
+  }
+
+  /* Matches in a text area are background images, and text gets an opaque
+     ground in this mode unless it is told to keep its colours. */
+  .mdr-source,
+  .mdr-fm-text {
+    --mdr-find: color-mix(in srgb, Highlight 25%, Canvas);
+    --mdr-find-current: color-mix(in srgb, Highlight 50%, Canvas);
+    forced-color-adjust: none;
+    background-color: Canvas;
+    color: CanvasText;
+  }
+
+  :is(.mdr-source, .mdr-fm-text)::selection {
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .mdr-row > svg {
+    color: CanvasText;
+  }
+
+  .milkdown .ProseMirror .milkdown-list-item-block li .label-wrapper :is(.label.bullet, .checked, .unchecked) svg {
+    fill: CanvasText;
+  }
+
+  .milkdown .ProseMirror :is(ul, ol) :is(ul, ol) .milkdown-list-item-block li .label-wrapper .label.bullet svg {
+    fill: none;
+    stroke: CanvasText;
+  }
 }

@@ -44,12 +44,30 @@ export function matchBlocks(
   const n = cEnd - head
   const m = bEnd - head
   if (n === 0 || m === 0) return match
+  if (n === m && editedInPlace(current, base, head, cEnd)) {
+    for (let i = head; i < cEnd; i++) if (current[i] === base[i]) match[i] = i
+    return match
+  }
   if (n * m <= limits.tableMaxCells) {
     tableMatch(current, base, head, cEnd, bEnd, match)
   } else {
     diffMatch(current, base, head, cEnd, bEnd, limits.maxEdits, match)
   }
   return match
+}
+
+/**
+ * Whether every text that differs from its counterpart is new. Then no other
+ * pairing keeps more blocks, and among look-alikes this one is the right one.
+ */
+function editedInPlace(current: readonly string[], base: readonly string[], lo: number, end: number): boolean {
+  let known: Set<string> | undefined
+  for (let i = lo; i < end; i++) {
+    if (current[i] === base[i]) continue
+    known ??= new Set(base.slice(lo, end))
+    if (known.has(current[i])) return false
+  }
+  return true
 }
 
 /** LCS table over current[lo, cEnd) x base[lo, bEnd) */
