@@ -26,26 +26,7 @@
     ],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: http://asset.localhost; font-src 'self' data:; connect-src ipc: http://ipc.localhost",
-      "devCsp": "default-src 'self' http://localhost:5173; style-src 'self' 'unsafe-inline' http://localhost:5173; img-src 'self' data: asset: http://asset.localhost http://localhost:5173; font-src 'self' data: http://localhost:5173; connect-src ipc: http://ipc.localhost http://localhost:5173 ws://localhost:5173",
-      "assetProtocol": {
-        "enable": true,
-        "scope": [
-          "**/*.png",
-          "**/*.jpg",
-          "**/*.jpeg",
-          "**/*.gif",
-          "**/*.webp",
-          "**/*.svg",
-          "**/*.bmp",
-          "**/*.PNG",
-          "**/*.JPG",
-          "**/*.JPEG",
-          "**/*.GIF",
-          "**/*.WEBP",
-          "**/*.SVG",
-          "**/*.BMP"
-        ]
-      }
+      "devCsp": "default-src 'self' http://localhost:5173; style-src 'self' 'unsafe-inline' http://localhost:5173; img-src 'self' data: asset: http://asset.localhost http://localhost:5173; font-src 'self' data: http://localhost:5173; connect-src ipc: http://ipc.localhost http://localhost:5173 ws://localhost:5173"
     }
   },
   "bundle": {

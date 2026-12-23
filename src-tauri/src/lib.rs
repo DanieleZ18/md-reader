@@ -1,4 +1,5 @@
 mod files;
+mod images;
 mod page;
 mod place;
 #[cfg(windows)]
@@ -51,7 +52,8 @@ where
 }
 
 #[tauri::command]
-async fn read_file(path: String) -> Result<Response, String> {
+async fn read_file(hosts: State<'_, images::Hosts>, path: String) -> Result<Response, String> {
+    hosts.note(Path::new(&path));
     off_main(move || files::read_file_stamped(Path::new(&path)))
         .await?
         .map(Response::new)
@@ -78,13 +80,17 @@ fn parse_expect(header: &str) -> Result<files::FileStat, String> {
 }
 
 #[tauri::command]
-async fn write_file_atomic(request: Request<'_>) -> Result<files::WriteOutcome, String> {
+async fn write_file_atomic(
+    hosts: State<'_, images::Hosts>,
+    request: Request<'_>,
+) -> Result<files::WriteOutcome, String> {
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err("expected a raw request body".to_string());
     };
     let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok());
     let path = header("x-mdr-path").ok_or_else(|| "missing x-mdr-path header".to_string())?;
     let path = percent_decode(path).map_err(|e| format!("bad x-mdr-path header: {e}"))?;
+    hosts.note(Path::new(&path));
     let bytes = bytes.clone();
     let expected = header("x-mdr-expect");
     if expected == Some("missing") {
@@ -761,6 +767,13 @@ pub fn run(start: Instant) {
             }
             come_forward(app.clone());
         }))
+        .manage(images::Hosts::default())
+        .register_asynchronous_uri_scheme_protocol("asset", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(images::answer(request.uri().path(), &app.state::<images::Hosts>()));
+            });
+        })
         .plugin(navigation_guard())
         .plugin(place::plugin(window_state_file()))
         // The window starts hidden (tauri.conf.json `visible: false`) and the

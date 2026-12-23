@@ -213,6 +213,26 @@ async function runSelftest(
   }
   results.push({ name: 'save-roundtrip', pass: saveOk, detail: saveDetail })
 
+  // Pictures come from this computer. A path to another one is refused before
+  // Windows goes there, which would take it seconds.
+  let near = 'skipped'
+  let far = 'skipped'
+  let farMs = 0
+  if (copyPath) {
+    const picture = copyPath.replace(/[^\\]*$/, 'selftest picture #1.png')
+    const bytes = Uint8Array.from(atob(dataPng.split(',')[1]), (c) => c.charCodeAt(0))
+    await tauriFiles.writeFileAtomic(picture, bytes)
+    near = await loadImg(convertFileSrc(picture))
+    const t0 = performance.now()
+    far = await loadImg(convertFileSrc('\\\\mdr-selftest.invalid\\share\\x.png'))
+    farMs = performance.now() - t0
+  }
+  results.push({
+    name: 'pictures-from-here-only',
+    pass: near === 'load' && far === 'error' && farMs < 300,
+    detail: `near=${near} far=${far} after ${farMs.toFixed(0)} ms`,
+  })
+
   // a read carries the stamp of what was read; a write with a stale stamp is
   // refused by the backend and leaves the file alone
   let guardOk = false

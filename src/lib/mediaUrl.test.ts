@@ -102,19 +102,35 @@ describe('classifyImage', () => {
     expect(classifyImage(DOC, 'https://x/p.png')).toEqual({ kind: 'remote' })
     expect(classifyImage(DOC, '//x/p.png')).toEqual({ kind: 'remote' })
   })
-  test('data and asset pass through', () => {
+  test('only data passes through', () => {
     expect(classifyImage(DOC, 'data:image/png;base64,AA')).toEqual({ kind: 'pass' })
-    expect(classifyImage(DOC, 'asset://localhost/x.png')).toEqual({ kind: 'pass' })
+    // the browser takes http:/ for http://, and this host reads files
+    for (const src of ['asset://localhost/x.png', 'http:/asset.localhost/D%3A%5Cx.png', 'file://host/x.png', 'ftp://x/y.png']) {
+      expect(classifyImage(DOC, src), src).toEqual({ kind: 'remote' })
+    }
   })
-  test('local relative and absolute', () => {
-    expect(classifyImage(DOC, 'p.png')).toEqual({
-      kind: 'local',
-      path: 'D:\\notes\\sub\\p.png',
-    })
-    expect(classifyImage(DOC, 'D:/i/p.webp')).toEqual({
-      kind: 'local',
-      path: 'D:\\i\\p.webp',
-    })
+  test('nothing is fetched from another computer, where Windows would sign in by itself', () => {
+    const elsewhere = [
+      '\\\\evil\\share\\x.png',
+      '\\/evil/share/x.png',
+      '/\\evil\\share\\x.png',
+      '%5C%5Cevil%5Cshare%5Cx.png',
+      '%2F%2Fevil/share/x.png',
+      '/%5Cevil/share/x.png',
+      '\\\\?\\UNC\\evil\\share\\x.png',
+      '\\\\.\\pipe\\x.png',
+      '\\\\evil@SSL\\DavWWWRoot\\x.png',
+    ]
+    for (const src of elsewhere) {
+      for (const doc of [DOC, null, '\\\\nas\\share\\a.md']) {
+        expect(classifyImage(doc, src), `${src} in ${doc}`).toEqual({ kind: 'remote' })
+      }
+    }
+  })
+  test('a document on a network drive shows the pictures from there', () => {
+    const doc = '\\\\Nas\\share\\docs\\a.md'
+    expect(classifyImage(doc, 'img/x.png')).toEqual({ kind: 'local', path: '\\\\Nas\\share\\docs\\img\\x.png' })
+    expect(classifyImage(doc, '%5C%5Cnas%5Cother%5Cx.png')).toEqual({ kind: 'local', path: '\\\\nas\\other\\x.png' })
   })
 })
 

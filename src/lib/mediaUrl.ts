@@ -77,17 +77,25 @@ export type ImageTarget =
   | { kind: 'local'; path: string }
   | { kind: 'pass' }
 
+/** the computer in a network path, `\\host\share\…` */
+const hostOf = (path: string): string | undefined => /^[\\/]{2}([^\\/]+)/.exec(path)?.[1].toLowerCase()
+
 export function classifyImage(
   docPath: string | null | undefined,
   src: string,
 ): ImageTarget {
-  if (HTTP_RE.test(src) || src.startsWith('//')) return { kind: 'remote' }
+  if (src.startsWith('//')) return { kind: 'remote' }
   // scheme check after isAbsPath: D:/x.webp is a drive path, not a scheme
   if (!isAbsPath(src) && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(src)) {
-    return { kind: 'pass' } // data:, asset:
+    return { kind: /^data:/i.test(src) ? 'pass' : 'remote' }
   }
   const p = resolveDocPath(docPath, src)
-  return p !== null ? { kind: 'local', path: p } : { kind: 'pass' }
+  if (p === null) return { kind: 'pass' }
+  // Windows signs in by itself to a computer that a path leads to, and gives a
+  // hash of the password away: so only to the one the document is on.
+  // src-tauri/src/images.rs keeps to that as well.
+  const host = hostOf(p)
+  return host === undefined || host === hostOf(docPath ?? '') ? { kind: 'local', path: p } : { kind: 'remote' }
 }
 
 const xmlEscape = (s: string): string =>
