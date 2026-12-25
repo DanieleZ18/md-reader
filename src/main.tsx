@@ -539,7 +539,7 @@ async function boot() {
     if (overrides.recovered) {
       const told = ui.get().message // about a file that could not be opened
       const lost = '页面刚才意外中断，已自动恢复。中断前没保存的修改没能保留下来。'
-      ui.set({ message: lost + told })
+      ui.set({ message: lost + told, messageBad: true })
     }
     await mark(markName)
 

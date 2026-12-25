@@ -4,8 +4,9 @@ import { imageSchema, listItemSchema } from '@milkdown/kit/preset/commonmark'
 import { splitListItem } from '@milkdown/kit/prose/schema-list'
 import { cellAround } from '@milkdown/kit/prose/tables'
 import { $prose } from '@milkdown/kit/utils'
-import type { EditorState, PluginSpec, PluginView } from 'prosemirror-state'
+import { Plugin, type EditorState, type PluginSpec, type PluginView } from 'prosemirror-state'
 import type { EditorView } from 'prosemirror-view'
+import { FADE } from './fade'
 import { linkBox } from './linkBox'
 import { pasteProps } from './paste'
 import { addRowAtEnd, tableSelection } from './tableCells'
@@ -52,15 +53,70 @@ function noMenuInCells(ctx: Ctx) {
 }
 
 /**
+ * How near to the edge of the sheet the caret may come: not into the part that
+ * fades, or the line being written would be the pale one. It may where the mouse
+ * has put it. The text must not move under a pointer that is about to select a
+ * word or a few letters there. (While the button is down the browser scrolls,
+ * too; for that see .mdr-scroll:active in base.css.)
+ */
+function caretRoom() {
+  let byMouse = false
+  let pressedLast = false
+  const sides = (room: number, beside: number, forMouse: number) => ({
+    get top() {
+      return byMouse ? forMouse : room
+    },
+    get bottom() {
+      return byMouse ? forMouse : room
+    },
+    left: beside,
+    right: beside,
+  })
+  return {
+    props: {
+      scrollThreshold: sides(FADE, 0, 0),
+      scrollMargin: sides(FADE + 2, 5, 5),
+    },
+    // ProseMirror marks what the mouse has selected. Milkdown does not: it answers
+    // the press in a cell of a table itself, a frame later, when the button may be
+    // up again.
+    watch: new Plugin({
+      props: {
+        handleDOMEvents: {
+          pointerdown() {
+            pressedLast = true
+            return false
+          },
+          keydown() {
+            pressedLast = false
+            return false
+          },
+        },
+      },
+      state: {
+        init: () => null,
+        apply(tr) {
+          if (tr.getMeta('appendedTransaction')) return null
+          byMouse = tr.getMeta('pointer') === true || (pressedLast && tr.selectionSet && !tr.docChanged)
+          return null
+        },
+      },
+    }),
+  }
+}
+
+/**
  * What typing and pasting do beyond Milkdown's own rules. To be called before
  * the editor is created. `notice`: tells the user something in one sentence.
  */
 export async function setupTyping(editor: Editor, notice: (text: string) => void): Promise<void> {
+  const caret = caretRoom()
   editor.config((ctx) => {
     noMenuInCells(ctx)
     ctx.update(editorViewOptionsCtx, (options) => ({
       ...options,
       ...pasteProps(ctx),
+      ...caret.props,
       handleKeyDown(view, event) {
         if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return false
         if (event.key === 'Enter') return nextTask(ctx, view)
@@ -69,5 +125,5 @@ export async function setupTyping(editor: Editor, notice: (text: string) => void
       handleTextInput: (view, _from, _to, text) => continueName(view, text),
     }))
   })
-  editor.use([image, $prose(() => tableSelection), linkBox(notice), strictRules].flat())
+  editor.use([image, $prose(() => tableSelection), $prose(() => caret.watch), linkBox(notice), strictRules].flat())
 }

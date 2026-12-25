@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { ui, useDocuments } from '../state/ui'
+import { Icon } from './Icon'
 
 export function FrontMatterBlock() {
   const { currentId } = useDocuments()
@@ -27,7 +28,7 @@ export function FrontMatterBlock() {
           onClick={() => setCollapsed((c) => !c)}
           aria-expanded={!collapsed}
         >
-          <span className={collapsed ? 'mdr-fm-chev collapsed' : 'mdr-fm-chev'}>▾</span>
+          <Icon name="chevron" className={collapsed ? 'mdr-chevron' : 'mdr-chevron open'} />
           属性
         </button>
         {!collapsed && (

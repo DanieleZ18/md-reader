@@ -12,13 +12,27 @@ import { redo, undo } from 'prosemirror-history'
 import { uploadPlugin } from '@milkdown/kit/plugin/upload'
 import { syncHeadingIdPlugin } from '@milkdown/kit/preset/commonmark'
 import { headPrefix } from '../lib/headPrefix'
-import '@milkdown/crepe/theme/common/style.css'
+import { iconSvg } from '../lib/icons'
+// Not style.css, which brings them all. Those of the picture block have a rule
+// with :not(:has(input:focus)), for which the browser works out the styles of the
+// whole document again whenever the keyboard goes in or out; those for formulas
+// bring a megabyte of fonts.
+import '@milkdown/crepe/theme/common/prosemirror.css'
+import '@milkdown/crepe/theme/common/reset.css'
+import '@milkdown/crepe/theme/common/block-edit.css'
+import '@milkdown/crepe/theme/common/code-mirror.css'
+import '@milkdown/crepe/theme/common/cursor.css'
+import '@milkdown/crepe/theme/common/link-tooltip.css'
+import '@milkdown/crepe/theme/common/list-item.css'
+import '@milkdown/crepe/theme/common/toolbar.css'
+import '@milkdown/crepe/theme/common/table.css'
 import { cursorLineDown, cursorLineUp } from '@codemirror/commands'
 import { syntaxHighlighting } from '@codemirror/language'
 import { EditorState as CodeMirrorState, Prec, Transaction } from '@codemirror/state'
 import { EditorView as CodeMirrorView, keymap, ViewPlugin } from '@codemirror/view'
 import { classHighlighter } from '@lezer/highlight'
 import { codeViews } from './codeViews'
+import { FADE } from './fade'
 import { closeFloating, focusCaret, keyboardIsFree, keyboardPlugin } from './keyboard'
 import { itemsAfterUndo, prepareLoaded } from './loadedDoc'
 import { docToMarkdown, setupMarkdown } from './markdown'
@@ -58,10 +72,28 @@ const noPanels = Prec.highest(keymap.of(
   })),
 ))
 
+/**
+ * CodeMirror has a rule for fields within code, ".cm-content :focus ::selection".
+ * Because of its end the browser works out the styles of everything inside
+ * whatever gets the keyboard or gives it up: of the whole document, each time
+ * something opens above it. No code here has fields. The rules are written into
+ * the page only after the plugins of the first block are there.
+ */
+function dropFocusRule(view: CodeMirrorView) {
+  const modules = view.state.facet(CodeMirrorView.styleModule) as unknown as { rules?: string[] }[]
+  for (const { rules } of modules) {
+    const at = rules?.findIndex((rule) => rule.includes(':focus ::selection')) ?? -1
+    if (at >= 0) rules!.splice(at, 1)
+  }
+}
+
 // The text of a code block belongs to the document, so the document alone
 // keeps the history and decides whether the block may be edited.
-const codeBlockExtensions = (docView: () => EditorView | undefined) => [
+const codeBlockExtensions = (docView: () => EditorView | undefined, pressed: () => boolean) => [
   CodeMirrorView.lineWrapping,
+  // for the caret, see fade.ts; not for the mouse, which would scroll as soon as
+  // it selects in one of the lines there
+  CodeMirrorView.scrollMargins.of(() => (pressed() ? null : { top: FADE, bottom: FADE })),
   wrappedArrows,
   noPanels,
   // CodeMirror's own history stays empty. It would also record the text of a
@@ -93,34 +125,35 @@ const codeBlockExtensions = (docView: () => EditorView | undefined) => [
   Prec.highest(CodeMirrorState.readOnly.of(false)),
   ViewPlugin.define((view) => {
     codeViews.set(view.dom, view)
+    dropFocusRule(view)
     return {}
   }),
 ]
 
 // The insert menu filters by label: the Latin hint is what /h1 or /table finds.
-const insertMenuTexts = {
+const insertMenu = {
   textGroup: {
     label: '文本',
-    text: { label: '正文 (text)' },
-    h1: { label: '标题 1 (h1)' },
-    h2: { label: '标题 2 (h2)' },
-    h3: { label: '标题 3 (h3)' },
-    h4: { label: '标题 4 (h4)' },
-    h5: { label: '标题 5 (h5)' },
-    h6: { label: '标题 6 (h6)' },
-    quote: { label: '引用 (quote)' },
-    divider: { label: '分隔线 (hr)' },
+    text: { label: '正文 (text)', icon: iconSvg('text') },
+    h1: { label: '标题 1 (h1)', icon: iconSvg('h1') },
+    h2: { label: '标题 2 (h2)', icon: iconSvg('h2') },
+    h3: { label: '标题 3 (h3)', icon: iconSvg('h3') },
+    h4: { label: '标题 4 (h4)', icon: iconSvg('h4') },
+    h5: { label: '标题 5 (h5)', icon: iconSvg('h5') },
+    h6: { label: '标题 6 (h6)', icon: iconSvg('h6') },
+    quote: { label: '引用 (quote)', icon: iconSvg('quote') },
+    divider: { label: '分隔线 (hr)', icon: iconSvg('divider') },
   },
   listGroup: {
     label: '列表',
-    bulletList: { label: '无序列表 (ul)' },
-    orderedList: { label: '有序列表 (ol)' },
-    taskList: { label: '任务列表 (todo)' },
+    bulletList: { label: '无序列表 (ul)', icon: iconSvg('bullets') },
+    orderedList: { label: '有序列表 (ol)', icon: iconSvg('numbers') },
+    taskList: { label: '任务列表 (todo)', icon: iconSvg('tasks') },
   },
   advancedGroup: {
     label: '插入',
-    codeBlock: { label: '代码块 (code)' },
-    table: { label: '表格 (table)' },
+    codeBlock: { label: '代码块 (code)', icon: iconSvg('codeBlock') },
+    table: { label: '表格 (table)', icon: iconSvg('table') },
   },
 }
 
@@ -140,6 +173,8 @@ export interface EditorHandle {
   setReadonly(readonly: boolean): void
   headings(): { level: number; text: string; pos: number }[]
   scrollToPos(pos: number): void
+  /** the text has just been laid out anew: puts what was at the top back there */
+  keepPlace(): void
   /** display-URL resolver for images: (docId, src) → src actually rendered */
   setResolver(fn: (docId: string | null, url: string) => string): void
   /** Ctrl+click on a link: (docId, href) — the caller decides what to open */
@@ -209,6 +244,8 @@ export async function createEditor(
   let noticeHandler: ((text: string) => void) | null = null
   let copiedTimer: ReturnType<typeof setTimeout> | undefined
   let copied: Element | null = null
+  /** a button of the mouse is down */
+  let pressed = false
 
   const showCopied = () => {
     const button = document.activeElement
@@ -245,23 +282,51 @@ export async function createEditor(
       },
       featureConfigs: {
         [Crepe.Feature.BlockEdit]: {
-          blockHandle: { getOffset: () => 4 },
-          ...insertMenuTexts,
+          // free for the handle of a table's row, see base.css
+          blockHandle: { getOffset: () => 8 },
+          handleAddIcon: iconSvg('plus'),
+          handleDragIcon: iconSvg('grip'),
+          ...insertMenu,
         },
         [Crepe.Feature.Toolbar]: {
           boldLabel: '加粗',
+          boldIcon: iconSvg('bold'),
           italicLabel: '斜体',
+          italicIcon: iconSvg('italic'),
           strikethroughLabel: '删除线',
+          strikethroughIcon: iconSvg('strike'),
           codeLabel: '行内代码',
+          codeIcon: iconSvg('code'),
           linkLabel: '链接',
+          linkIcon: iconSvg('link'),
         },
         [Crepe.Feature.LinkTooltip]: {
           inputPlaceholder: '粘贴或输入链接地址',
+          linkIcon: iconSvg('link'),
+          editButton: iconSvg('edit'),
+          removeButton: iconSvg('trash'),
+          confirmButton: iconSvg('check'),
+        },
+        [Crepe.Feature.Table]: {
+          addRowIcon: iconSvg('plus'),
+          addColIcon: iconSvg('plus'),
+          deleteRowIcon: iconSvg('trash'),
+          deleteColIcon: iconSvg('trash'),
+          alignLeftIcon: iconSvg('alignLeft'),
+          alignCenterIcon: iconSvg('alignCenter'),
+          alignRightIcon: iconSvg('alignRight'),
         },
         [Crepe.Feature.CodeMirror]: {
           theme: [syntaxHighlighting(classHighlighter)],
-          extensions: codeBlockExtensions(() => slotRef.cur?.view),
+          extensions: codeBlockExtensions(
+            () => slotRef.cur?.view,
+            () => pressed,
+          ),
           copyText: '复制',
+          copyIcon: iconSvg('copy'),
+          expandIcon: iconSvg('down'),
+          searchIcon: iconSvg('search'),
+          clearSearchIcon: iconSvg('close'),
           onCopy: showCopied,
           searchPlaceholder: '搜索语言',
           noResultText: '没有匹配的语言',
@@ -433,7 +498,6 @@ export async function createEditor(
   // is on screen the host is hidden, which the editor is not told, and nothing
   // can be measured any more.
   let settling = 0
-  let pressed = false
   let hostVisible = root.checkVisibility()
   const noteTop = () => {
     const d = current()
@@ -902,8 +966,19 @@ export async function createEditor(
       // elsewhere, and after a click in the outline it is
       const node = cur.view.nodeDOM(at) ?? cur.view.domAtPos(at).node
       const el = node instanceof Element ? node : node.parentElement
-      el?.scrollIntoView({ block: 'start' })
+      if (!el) return
+      el.scrollIntoView({ block: 'start' })
+      // Blocks above it get their real height only now. The browser would make up
+      // for that, but not after a click within the scroller, and the scroller
+      // reaches under the outline.
+      if (d) {
+        const edge = scrollAncestor().getBoundingClientRect().top
+        d.top = { doc: cur.view.state.doc, pos: at, y: el.getBoundingClientRect().top - edge }
+        settle()
+      }
     },
+
+    keepPlace: settle,
 
     setResolver(fn) {
       urlResolver = fn

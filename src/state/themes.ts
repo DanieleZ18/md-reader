@@ -1,8 +1,14 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
 // ?raw, not ?inline: the build minifies ?inline and drops the header comment
-import lightCss from '../themes/apple-light.css?raw'
-import darkCss from '../themes/apple-dark.css?raw'
-import paperCss from '../themes/paper.css?raw'
+import tianqingLight from '../themes/tianqing-light.css?raw'
+import tianqingDark from '../themes/tianqing-dark.css?raw'
+import qingdengLight from '../themes/qingdeng-light.css?raw'
+import qingdengDark from '../themes/qingdeng-dark.css?raw'
+import zhupiLight from '../themes/zhupi-light.css?raw'
+import zhupiDark from '../themes/zhupi-dark.css?raw'
+import appleLight from '../themes/apple-light.css?raw'
+import appleDark from '../themes/apple-dark.css?raw'
+import paper from '../themes/paper.css?raw'
 import { checkTheme, type ThemeCheck } from '../lib/themeFile'
 
 export type Appearance = 'system' | 'light' | 'dark'
@@ -15,6 +21,8 @@ export interface Settings {
   docWidth: number | null
   /** widen font + column up to 1.25x on wide windows */
   scaleWithWindow: boolean
+  /** 2 since the default themes are others than those of 0.1 */
+  version: number
 }
 
 export interface ThemeEntry {
@@ -49,11 +57,12 @@ export interface ThemesSnapshot {
 
 export const DEFAULT_SETTINGS: Settings = {
   appearance: 'system',
-  lightTheme: 'builtin:apple-light',
-  darkTheme: 'builtin:apple-dark',
+  lightTheme: 'builtin:tianqing-light',
+  darkTheme: 'builtin:tianqing-dark',
   fontSize: null,
   docWidth: null,
   scaleWithWindow: true,
+  version: 2,
 }
 
 export const FONT_SIZE_RANGE = { min: 14, max: 20 }
@@ -75,23 +84,30 @@ function peekMeta(
   }
 }
 
-const APPLE_FALLBACK: Record<'light' | 'dark', string> = {
-  light: 'builtin:apple-light',
-  dark: 'builtin:apple-dark',
+const FALLBACK: Record<'light' | 'dark', string> = {
+  light: DEFAULT_SETTINGS.lightTheme,
+  dark: DEFAULT_SETTINGS.darkTheme,
 }
 
-function builtinEntry(id: string, css: string, fallbackName: string): ThemeEntry {
+function builtinEntry(name: string, css: string): ThemeEntry {
+  const id = `builtin:${name}`
   const check = checkTheme(css)
   const meta = check.ok
     ? check.meta
-    : { name: fallbackName, author: 'MD Reader', mode: id.endsWith('dark') ? ('dark' as const) : ('light' as const) }
+    : { name, author: 'MD Reader', mode: id.endsWith('dark') ? ('dark' as const) : ('light' as const) }
   return { id, name: meta.name, author: meta.author, mode: meta.mode, css, file: null, check }
 }
 
 const BUILTIN: ThemeEntry[] = [
-  builtinEntry('builtin:apple-light', lightCss, 'Apple 浅色'),
-  builtinEntry('builtin:apple-dark', darkCss, 'Apple 深色'),
-  builtinEntry('builtin:paper', paperCss, '纸张'),
+  builtinEntry('tianqing-light', tianqingLight),
+  builtinEntry('tianqing-dark', tianqingDark),
+  builtinEntry('qingdeng-light', qingdengLight),
+  builtinEntry('qingdeng-dark', qingdengDark),
+  builtinEntry('zhupi-light', zhupiLight),
+  builtinEntry('zhupi-dark', zhupiDark),
+  builtinEntry('paper', paper),
+  builtinEntry('apple-light', appleLight),
+  builtinEntry('apple-dark', appleDark),
 ]
 
 export function settingsStorageKey(sessionKey?: string | null): string {
@@ -106,6 +122,13 @@ export function parseSettings(json: string | null | undefined): Settings {
     if (!['system', 'light', 'dark'].includes(s.appearance)) s.appearance = 'system'
     if (typeof s.lightTheme !== 'string') s.lightTheme = DEFAULT_SETTINGS.lightTheme
     if (typeof s.darkTheme !== 'string') s.darkTheme = DEFAULT_SETTINGS.darkTheme
+    if (raw.version === undefined) {
+      // 0.1 wrote its default themes down with the first change of any setting.
+      // They still being there is no choice; chosen from now on, it is one.
+      if (s.lightTheme === 'builtin:apple-light') s.lightTheme = DEFAULT_SETTINGS.lightTheme
+      if (s.darkTheme === 'builtin:apple-dark') s.darkTheme = DEFAULT_SETTINGS.darkTheme
+    }
+    s.version = DEFAULT_SETTINGS.version
     s.fontSize = clampOrNull(s.fontSize, FONT_SIZE_RANGE)
     s.docWidth = clampOrNull(s.docWidth, DOC_WIDTH_RANGE)
     if (typeof s.scaleWithWindow !== 'boolean') s.scaleWithWindow = true
@@ -148,8 +171,8 @@ export function resolvedAppearance(s: Settings, systemDark: boolean): 'light' | 
 
 /**
  * Finds the entry to apply: the configured id when it exists, passes the
- * check, and matches the wanted mode; otherwise the bundled Apple theme of
- * the same mode.
+ * check, and matches the wanted mode; otherwise the default theme of the same
+ * mode.
  */
 export function pickEntry(
   entries: ThemeEntry[],
@@ -164,7 +187,7 @@ export function pickEntry(
     ? themeCheckReason(wanted)
     : `主题 ${id} 不存在`
   const fallback =
-    entries.find((e) => e.id === APPLE_FALLBACK[mode]) ?? BUILTIN[mode === 'dark' ? 1 : 0]
+    entries.find((e) => e.id === FALLBACK[mode]) ?? BUILTIN[mode === 'dark' ? 1 : 0]
   return { entry: fallback, reason }
 }
 
@@ -253,6 +276,15 @@ function systemDark(): boolean {
   return media.matches
 }
 
+/**
+ * The same text again would still be a new style sheet, and every element of a
+ * long document would be looked at again. The settings read the themes anew each
+ * time they are opened.
+ */
+function setCss(el: HTMLStyleElement, css: string) {
+  if (el.textContent !== css) el.textContent = css
+}
+
 function applyEntry(entry: ThemeEntry) {
   current = entry
   if (!hasDOM) return
@@ -262,13 +294,13 @@ function applyEntry(entry: ThemeEntry) {
     styleEl.id = 'mdr-theme'
     document.head.appendChild(styleEl)
   }
-  styleEl.textContent = entry.css
+  setCss(styleEl, entry.css)
   if (!overrideEl) {
     overrideEl = document.createElement('style')
     overrideEl.id = 'mdr-theme-overrides'
     document.head.appendChild(overrideEl)
   }
-  overrideEl.textContent = overrideCss(settings)
+  setCss(overrideEl, overrideCss(settings))
   const explicit = runtimeAppearance ?? settings.appearance
   // a file: override also fixes the window material to the theme's @mode
   void getCurrentWindow()
@@ -335,7 +367,7 @@ async function applyLatest(seq: number): Promise<void> {
       reason = themeCheckReason(candidate)
     }
     entry =
-      entries.find((e) => e.id === APPLE_FALLBACK[mode]) ?? BUILTIN[mode === 'dark' ? 1 : 0]
+      entries.find((e) => e.id === FALLBACK[mode]) ?? BUILTIN[mode === 'dark' ? 1 : 0]
   }
   fallbackReason = reason
   applyEntry(entry)
@@ -412,7 +444,8 @@ export function applyTheme(mode?: 'light' | 'dark') {
   void applySelected()
 }
 
-export function setSettings(patch: Partial<Settings>) {
+/** settles when the theme that this asks for is in force */
+export function setSettings(patch: Partial<Settings>): Promise<void> {
   settings = {
     ...settings,
     ...patch,
@@ -422,9 +455,10 @@ export function setSettings(patch: Partial<Settings>) {
   saveSettings(storage, storageKey, settings)
   // Shown at once, without waiting for a theme file: a slider that still held
   // the old value would count its next step from there.
-  if (overrideEl) overrideEl.textContent = overrideCss(settings)
+  if (overrideEl) setCss(overrideEl, overrideCss(settings))
   emit()
-  if (patch.appearance ?? patch.lightTheme ?? patch.darkTheme) void applySelected()
+  if (patch.appearance ?? patch.lightTheme ?? patch.darkTheme) return applySelected()
+  return Promise.resolve()
 }
 
 export const themes = {

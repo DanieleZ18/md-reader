@@ -56,3 +56,12 @@ describe('sidebar state storage', () => {
     expect(localStorage.getItem(USER_KEY)).toBe('1')
   })
 })
+
+test('a message about lost text is marked, and the next one is not', () => {
+  ui.set({ message: 'not saved', messageBad: true })
+  ui.set({ findOpen: true })
+  expect(ui.get().messageBad).toBe(true)
+  ui.set({ message: 'copied' })
+  expect(ui.get().messageBad).toBe(false)
+  ui.set({ message: '', findOpen: false })
+})

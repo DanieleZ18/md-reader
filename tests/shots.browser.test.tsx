@@ -331,7 +331,7 @@ describe.skipIf(!import.meta.env.VITE_SHOTS)('screenshots', () => {
     toggleSettings()
     applyTheme('light')
     setBackdrop('light')
-    setSettings({ lightTheme: 'builtin:apple-light' })
+    setSettings({ lightTheme: 'builtin:tianqing-light' })
     await sleep(150)
 
     // ---- find bar over a document ----

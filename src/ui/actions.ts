@@ -27,13 +27,24 @@ export async function openFiles(paths: string[]): Promise<(Doc | null)[]> {
   return results.map((r) => ('id' in r ? r : null))
 }
 
+export function newDocument() {
+  const doc = ui.get().store?.newUntitled()
+  if (doc) void focusOnceReady(doc.id)
+}
+
 export async function openViaDialog() {
-  if (!ui.get().store) return
+  const store = ui.get().store
+  if (!store) return
+  const before = store.current()?.id
+  // the window takes no input while the system's dialog is open
+  const since = inputsSoFar()
   const picked = await open({ multiple: true, filters: MD_FILTERS })
   if (!picked) return
   // not after a success: a failure among several files has to stay readable
   ui.set({ message: '' })
   await openFiles(picked)
+  const shown = store.current()
+  if (shown && shown.id !== before) void focusOnceReady(shown.id, since)
 }
 
 export async function openFolderViaDialog() {
@@ -100,6 +111,7 @@ function reportFailedSave(doc: Doc) {
   if (!store || !now || store.current() === now) return
   ui.set({
     message: `“${tellingName(now, store.snapshot().docs)}”没有保存成功，切换到它可以看到原因`,
+    messageBad: true,
   })
 }
 

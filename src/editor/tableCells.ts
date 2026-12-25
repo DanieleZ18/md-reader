@@ -25,6 +25,20 @@ function wholeCells(selection: Selection): CellSelection | null {
 }
 
 export const tableSelection = new Plugin({
+  props: {
+    handleDOMEvents: {
+      // ProseMirror takes a press on the handle of a row or a column for one at the
+      // start of the table and puts the caret there. The table is drawn anew for
+      // that, and the click that follows meets nothing any more.
+      mousedown(view, e) {
+        if (e.button !== 0 || !(e.target as Element).closest('.cell-handle')) return false
+        // the rest as ProseMirror does it; the browser must not begin to drag either
+        e.preventDefault()
+        if (!view.hasFocus()) view.focus()
+        return true
+      },
+    },
+  },
   view(view) {
     // Milkdown keeps the first press of the mouse from prosemirror-tables, so
     // the browser selects text. It is replaced only when the button is up: a new

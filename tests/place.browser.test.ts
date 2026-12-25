@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, test } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { mountApp } from './mountApp'
-import { ui } from '../src/state/ui'
+import { mouseAt, pressAt } from './mouse'
+import { DEFAULT_SETTINGS, initThemes, setSettings } from '../src/state/themes'
+import { toggleSidebar, ui } from '../src/state/ui'
 
 // Where the user is in a document: the text at the top of the view, the caret
 // and the keyboard, while other programs rewrite the file.
@@ -145,6 +147,9 @@ for (const [size, n] of Object.entries(SIZES)) {
         ['text', () => paragraph(m, `item ${at} two`), 'AA', 'BB'],
         ['code', code, 'CC', 'DD'],
       ] as const) {
+        // a block of code is built when it comes near the window
+        const heading = [...m.editor.view().dom.querySelectorAll('h2')].find((h) => h.textContent === `Heading ${at}`)!
+        heading.scrollIntoView()
         await expect.poll(el).toBeTruthy()
         await userEvent.click(el()!)
         await userEvent.keyboard(`{End}${typed}`)
@@ -289,4 +294,207 @@ test('the front matter box keeps the caret and the keyboard, and shows the text 
   m.store.activate(id)
   await sleep(50)
   expect(box().value).toContain('other: z')
+})
+
+describe('when the lines break anew', () => {
+  test('the text at the top stays: larger letters, another theme, a narrower window', async () => {
+    const m = await mountApp()
+    await initThemes({ sessionKey: 'place' })
+    await setSettings({ ...DEFAULT_SETTINGS, appearance: 'light' })
+    await open(m, 'D:\\t\\a.md', text(SIZES.long))
+    const change: Record<string, () => unknown> = {
+      'letters of 19px': () => setSettings({ fontSize: 19 }),
+      'the letters of the theme': () => setSettings({ fontSize: null }),
+      'a theme with other fonts': () => setSettings({ lightTheme: 'builtin:paper' }),
+      'the first theme': () => setSettings({ lightTheme: DEFAULT_SETTINGS.lightTheme }),
+      'a narrow window': () => page.viewport(700, 720),
+      'a wide window': () => page.viewport(1000, 720),
+    }
+    try {
+      for (const [what, act] of Object.entries(change)) {
+        // something in the scroller has moved: the browser lets the next change pass
+        toggleSidebar()
+        await sleep(420)
+        toggleSidebar()
+        await sleep(420)
+        const seen = await scrollTo(0.5)
+        await act()
+        await sleep(250)
+        const now = atTop()
+        expect(now.text, what).toBe(seen.text)
+        expect(Math.abs(now.y - seen.y), what).toBeLessThan(45)
+      }
+    } finally {
+      await setSettings(DEFAULT_SETTINGS)
+    }
+  })
+})
+
+test('the line that is being written stays out of the faded edges', async () => {
+  const m = await mountApp()
+  await open(m, 'D:\\t\\a.md', `${text(20)}\n${F}js\n${'let x = 1\n'.repeat(70)}${F}\n\nthe end\n`)
+  const fade = document.querySelector('.mdr-edge')!.getBoundingClientRect().height
+  expect(fade).toBe(28)
+  const line = () => {
+    const code = document.activeElement!.closest('.cm-editor')
+    if (code) return code.querySelector('.cm-activeLine')!.getBoundingClientRect()
+    const view = m.editor.view()
+    return view.coordsAtPos(view.state.selection.head)
+  }
+  const clear = async (what: string) => {
+    await sleep(120)
+    const { top, bottom } = line()
+    const box = scroller().getBoundingClientRect()
+    // the letters: a line is a little higher than they are
+    expect(box.bottom - bottom, `${what}, below`).toBeGreaterThanOrEqual(fade - 4)
+    if (scroller().scrollTop > fade) expect(top - box.top, `${what}, above`).toBeGreaterThanOrEqual(fade - 4)
+  }
+  await userEvent.click(paragraph(m, 'Paragraph 0'))
+  for (let i = 0; i < 45; i++) await userEvent.keyboard('{ArrowDown}')
+  expect(scroller().scrollTop).toBeGreaterThan(200)
+  await clear('arrow down')
+  for (let i = 0; i < 30; i++) await userEvent.keyboard('{ArrowUp}')
+  await clear('arrow up')
+  for (let i = 0; i < 25; i++) await userEvent.keyboard('new{Enter}')
+  await clear('typing')
+  const code = [...m.editor.view().dom.querySelectorAll<HTMLElement>('.milkdown-code-block')].at(-1)!
+  code.scrollIntoView()
+  await sleep(300)
+  await userEvent.click(code.querySelector('.cm-line')!)
+  for (let i = 0; i < 40; i++) await userEvent.keyboard('{ArrowDown}')
+  await clear('arrow down in code')
+})
+
+describe('the mouse in the first and in the last lines', () => {
+  /** scrolls so that the line of `el` ends `room` px above the lower edge, or begins as far below the upper one */
+  const bring = async (el: Element, edge: 'lower' | 'upper', room: number) => {
+    // blocks get their real height only when they come near the window
+    for (let i = 0; i < 3; i++) {
+      const line = el.getBoundingClientRect()
+      const box = scroller().getBoundingClientRect()
+      scroller().scrollTop += edge === 'lower' ? line.bottom - box.bottom + room : line.top - box.top - room
+      await sleep(80)
+    }
+    return scroller().scrollTop
+  }
+  const wordAt = (p: Element, word: string) => {
+    const range = document.createRange()
+    const node = p.firstChild!
+    const at = node.textContent!.indexOf(word)
+    range.setStart(node, at)
+    range.setEnd(node, at + word.length)
+    const r = range.getBoundingClientRect()
+    return [r.left + r.width / 2, r.top + r.height / 2] as const
+  }
+
+  test.each(['lower', 'upper'] as const)('at the %s edge it selects what it is on, and the text stays', async (edge) => {
+    const m = await mountApp()
+    await open(m, 'D:\\t\\a.md', Array.from({ length: 90 }, (_, i) => `alpha${i} beta${i} gamma${i} delta${i}`).join('\n\n') + '\n')
+    const selected = () => String(getSelection())
+    const p = paragraph(m, 'alpha40 ')
+    const top = await bring(p, edge, 6)
+    // twice: a word
+    const [x, y] = wordAt(p, 'beta40')
+    await pressAt(x, y)
+    await mouseAt('mousePressed', x, y, { clickCount: 2 })
+    await mouseAt('mouseReleased', x, y, { clickCount: 2 })
+    await sleep(60)
+    expect(selected()).toBe('beta40')
+    expect(scroller().scrollTop).toBe(top)
+    // along the line; not at once, or it would be the third click on the word, and
+    // not on the word, which would be dragged
+    await sleep(600)
+    await pressAt(...wordAt(p, 'alpha40'))
+    await sleep(600)
+    await mouseAt('mousePressed', x, y)
+    for (const dx of [20, 50, 80]) await mouseAt('mouseMoved', x + dx, y, { buttons: 1, button: 'left' })
+    await sleep(300)
+    await mouseAt('mouseReleased', x + 80, y)
+    expect(selected()).not.toContain('\n')
+    expect(selected().length).toBeGreaterThan(3)
+    expect(scroller().scrollTop).toBe(top)
+    // what is written there comes out of the fade
+    await sleep(600)
+    await pressAt(...wordAt(p, 'alpha40'))
+    expect(scroller().scrollTop).toBe(top)
+    await userEvent.keyboard('x')
+    await sleep(100)
+    expect(Math.abs(scroller().scrollTop - top)).toBeGreaterThan(10)
+  })
+
+  test('in code as well', async () => {
+    const m = await mountApp()
+    await open(m, 'D:\\t\\a.md', `one\n\n${F}js\n${Array.from({ length: 80 }, (_, i) => `const name${i} = 'value ${i}'`).join('\n')}\n${F}\n`)
+    await expect.poll(() => m.editor.view().dom.querySelectorAll('.cm-line').length).toBeGreaterThan(20)
+    scroller().scrollTop = 300
+    await sleep(200)
+    const line = [...m.editor.view().dom.querySelectorAll('.cm-line')].find((l) => l.textContent!.startsWith('const name30 '))!
+    const top = await bring(line, 'lower', 4)
+    const r = line.getBoundingClientRect()
+    const y = r.top + r.height / 2
+    await mouseAt('mouseMoved', r.left + 10, y)
+    await mouseAt('mousePressed', r.left + 10, y)
+    for (const dx of [40, 80, 120]) await mouseAt('mouseMoved', r.left + dx, y, { buttons: 1, button: 'left' })
+    await sleep(300)
+    await mouseAt('mouseReleased', r.left + 120, y)
+    expect(scroller().scrollTop).toBe(top)
+    expect(String(getSelection())).not.toContain('\n')
+  })
+
+  test.each(['lower', 'upper'] as const)('in a table at the %s edge as well, within a cell and to the next one', async (edge) => {
+    const m = await mountApp()
+    const rows = Array.from({ length: 90 }, (_, i) => `| alpha${i} one | beta${i} two |`).join('\n')
+    await open(m, 'D:\\t\\a.md', `intro words\n\n| Name | Value |\n|---|---|\n${rows}\n\nend\n`)
+    const cellOf = (start: string) =>
+      [...m.editor.view().dom.querySelectorAll('td')].find((c) => c.textContent!.startsWith(start))!
+    for (const room of [0, 6]) {
+      for (const to of ['the cell', 'the next cell']) {
+        const what = `${room} px, within ${to}`
+        // the first press in a cell is the one that Milkdown answers itself
+        scroller().scrollTop = 0
+        await sleep(600)
+        const p = paragraph(m, 'intro')
+        await pressAt(...wordAt(p, 'words'))
+        await sleep(100)
+        const cell = cellOf('alpha40 ')
+        const top = await bring(cell, edge, room)
+        const [x, y] = wordAt(cell.querySelector('p')!, 'alpha40')
+        const end = to === 'the cell' ? x + 40 : wordAt(cellOf('beta40 ').querySelector('p')!, 'two')[0]
+        await mouseAt('mouseMoved', x, y)
+        await mouseAt('mousePressed', x, y)
+        await sleep(60)
+        for (let i = 1; i <= 8; i++) {
+          await mouseAt('mouseMoved', x + ((end - x) * i) / 8, y, { buttons: 1, button: 'left' })
+          await sleep(30)
+        }
+        await mouseAt('mouseReleased', end, y)
+        await sleep(150)
+        expect(scroller().scrollTop, what).toBe(top)
+        const { selection } = m.editor.view().state
+        const cells = selection.ranges.map(({ $from }) => $from.node().textContent)
+        expect(cells.sort(), what).toEqual(to === 'the cell' ? ['alpha40 one'] : ['alpha40 one', 'beta40 two'])
+      }
+    }
+  })
+})
+
+test('a heading chosen in the outline stays at the top when the window gets narrower', async () => {
+  const m = await mountApp()
+  await open(m, 'D:\\t\\a.md', text(SIZES.short))
+  ui.set({ sidebarView: 'outline' })
+  await sleep(100)
+  for (const name of ['Heading 12', 'Heading 20']) {
+    await page.viewport(1000, 720)
+    await sleep(200)
+    const row = [...document.querySelectorAll<HTMLElement>('.mdr-outline-row')].find((r) => r.textContent === name)!
+    await userEvent.click(row)
+    await sleep(350)
+    const seen = atTop()
+    expect(seen.text).toBe(name)
+    for (const width of [960, 910, 820, 910, 1000]) {
+      await page.viewport(width, 720)
+      await sleep(200)
+      expectAtTop(seen, `${name} at ${width}`)
+    }
+  }
 })

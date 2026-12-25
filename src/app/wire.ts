@@ -6,6 +6,7 @@ import type { FileApi } from '../platform/files'
 import type { SourceMapService } from '../lib/sourceMapService'
 import { classifyImage, classifyLink, remoteImagePlaceholder } from '../lib/mediaUrl'
 import { createDocumentStore, type DocumentStore } from '../state/documents'
+import { themes } from '../state/themes'
 import { createWorkspace, type SessionStore, type Workspace } from '../state/workspace'
 import {
   showFilesSidebar,
@@ -17,6 +18,7 @@ import {
 } from '../state/ui'
 import { confirmDialog, confirmDialogOpen } from '../ui/Dialog'
 import {
+  newDocument,
   openFiles,
   openFolderViaDialog,
   openViaDialog,
@@ -24,7 +26,6 @@ import {
   saveCurrentDoc,
   savePickerOpen,
 } from '../ui/actions'
-import { focusOnceReady, inputsSoFar } from '../ui/focusDocument'
 import { tellingName } from '../lib/paths'
 
 /** what the wiring needs from the window it runs in */
@@ -99,6 +100,10 @@ export function wireApp(o: {
 
   editor.setNoticeHandler((message) => ui.set({ message }))
 
+  // Other letters break the lines anew, and the spaces between the blocks go with
+  // them; then the browser leaves the text wherever that takes it.
+  themes.subscribe(() => editor.keepPlace())
+
   // edits: unsaved mark right away, outline a moment later
   let outlineTimer: ReturnType<typeof setTimeout> | undefined
   editor.onChange((id) => {
@@ -136,21 +141,14 @@ let globalHandlersInstalled = false
 // would lie above the new document without the keyboard.
 const leaveQuickOpen = () => ui.set({ quickOpen: false })
 
-function newDocument() {
+function newFromKeyboard() {
   leaveQuickOpen()
-  const doc = ui.get().store?.newUntitled()
-  if (doc) void focusOnceReady(doc.id)
+  newDocument()
 }
 
-async function openFromKeyboard() {
+function openFromKeyboard() {
   leaveQuickOpen()
-  const shown = () => ui.get().store?.current()?.id
-  const before = shown()
-  // the window takes no input while the system's dialog is open
-  const since = inputsSoFar()
-  await openViaDialog()
-  const id = shown()
-  if (id !== undefined && id !== before) void focusOnceReady(id, since)
+  return openViaDialog()
 }
 
 function openFolderFromKeyboard() {
@@ -169,7 +167,7 @@ function shortcut(e: KeyboardEvent): (() => unknown) | null {
     case 'KeyS':
       return saveCurrentDoc
     case 'KeyN':
-      return e.shiftKey ? null : newDocument
+      return e.shiftKey ? null : newFromKeyboard
     case 'Backslash':
       return e.shiftKey ? null : toggleSidebar
     case 'Comma':
@@ -209,6 +207,10 @@ function installGlobalHandlers() {
     },
     true,
   )
+
+  // Before the new width is laid out: afterwards the editor would take the place
+  // to which the text has slipped for the one the user has chosen.
+  window.addEventListener('resize', () => ui.editor()?.keepPlace())
 
   // the context menu only where text can be edited
   window.addEventListener(

@@ -105,15 +105,19 @@ const xmlEscape = (s: string): string =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
 
-/** inline SVG placeholder for remote images (the app never goes online) */
+/**
+ * Inline SVG placeholder for remote images (the app never goes online). In it
+ * the media query tells whether the theme around it is a dark one.
+ */
 export function remoteImagePlaceholder(url: string): string {
   const short = url.length > 64 ? `${url.slice(0, 61)}…` : url
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="72">` +
-    `<rect width="100%" height="100%" fill="#ececec"/>` +
-    `<text x="16" y="30" font-family="sans-serif" font-size="14" fill="#777">` +
-    `网络图片未加载</text>` +
-    `<text x="16" y="52" font-family="sans-serif" font-size="11" fill="#999">` +
-    `${xmlEscape(short)}</text></svg>`
+    `<style>rect{fill:#000;fill-opacity:.05}path{stroke:#5b646c}text{fill:#5b646c;font:14px 'Microsoft YaHei UI',sans-serif}` +
+    `.a{font-size:11.5px}@media (prefers-color-scheme:dark){rect{fill:#fff;fill-opacity:.06}path{stroke:#a7b2b9}text{fill:#a7b2b9}}</style>` +
+    `<rect width="100%" height="100%"/>` +
+    `<path d="M20 26h24v20H20zM20 42l7-7 6 6 3-3 8 8M18 22l28 28" fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>` +
+    `<text x="62" y="32">网络图片未加载</text>` +
+    `<text class="a" x="62" y="52">${xmlEscape(short)}</text></svg>`
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
 }

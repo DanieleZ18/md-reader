@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { focusShownDocument } from './focusDocument'
+import { useFadeOut } from './motion'
 
 export type DialogChoice = 'primary' | 'secondary' | 'cancel'
 
@@ -45,21 +46,31 @@ window.addEventListener(
 )
 
 function Sheet(props: ConfirmOptions & { done: (c: DialogChoice) => void }) {
+  const backdropRef = useRef<HTMLDivElement>(null)
   const primaryRef = useRef<HTMLButtonElement>(null)
+  useFadeOut(backdropRef)
   useEffect(() => {
     primaryRef.current?.focus()
   }, [])
   return (
-    <div className="mdr-dialog-backdrop">
+    <div className="mdr-dialog-backdrop" ref={backdropRef}>
       <div className="mdr-dialog" role="alertdialog" aria-modal="true" aria-label={props.title}>
         <div className="mdr-dialog-title">{props.title}</div>
         <div className="mdr-dialog-text">{props.text}</div>
         <div className="mdr-dialog-buttons">
-          <button type="button" className="mdr-dialog-btn" onClick={() => props.done('cancel')}>
-            取消
-          </button>
-          <button type="button" className="mdr-dialog-btn" onClick={() => props.done('secondary')}>
+          <button
+            type="button"
+            className="mdr-dialog-btn drop"
+            onClick={() => props.done('secondary')}
+          >
             {props.secondary}
+          </button>
+          <button
+            type="button"
+            className="mdr-dialog-btn cancel"
+            onClick={() => props.done('cancel')}
+          >
+            取消
           </button>
           <button
             type="button"

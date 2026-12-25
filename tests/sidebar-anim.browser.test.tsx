@@ -46,19 +46,19 @@ async function measureToggle(collapsed: boolean) {
   const t0 = performance.now()
   ui.set({ sidebarCollapsed: collapsed })
   const stamps: number[] = [t0]
-  const widths: [number, number][] = []
+  const places: [number, number][] = []
   const sidebar = document.querySelector('.mdr-sidebar') as HTMLElement
   while (performance.now() - t0 < WINDOW_MS) {
     const t = await frame()
     stamps.push(t)
-    widths.push([t - t0, sidebar.getBoundingClientRect().width])
+    places.push([t - t0, sidebar.getBoundingClientRect().left])
   }
   obs.disconnect()
   const gaps = stamps.slice(1).map((t, i) => t - stamps[i])
-  const target = collapsed ? 0 : 248
-  const settled = widths.find(([, w]) => Math.abs(w - target) < 0.5)
-  const distinctWidths = new Set(widths.map(([, w]) => Math.round(w))).size
-  return { maxGap: Math.max(...gaps), over20: gaps.filter((g) => g > 20).length, frames: gaps.length, longTaskMax: longTasks.length ? Math.max(...longTasks) : 0, settledAtMs: settled ? Math.round(settled[0]) : null, distinctWidths }
+  const target = collapsed ? -248 : 0
+  const settled = places.find(([, x]) => Math.abs(x - target) < 0.5)
+  const distinctPlaces = new Set(places.map(([, x]) => Math.round(x))).size
+  return { maxGap: Math.max(...gaps), over20: gaps.filter((g) => g > 20).length, frames: gaps.length, longTaskMax: longTasks.length ? Math.max(...longTasks) : 0, settledAtMs: settled ? Math.round(settled[0]) : null, distinctPlaces }
 }
 
 const results: Record<string, unknown> = {}

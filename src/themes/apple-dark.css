@@ -3,12 +3,13 @@
    @mode dark */
 :root {
   --mdr-window-bg: transparent;
-  --mdr-sidebar-bg: rgba(28, 28, 30, 0.62);
+  --mdr-sidebar-bg: rgba(8, 8, 10, 0.5);
   --mdr-sidebar-opacity: 1;
   --mdr-doc-bg: #1c1c1e;
   --mdr-doc-pattern: none;
-  --mdr-text: #f5f5f7;
-  --mdr-heading: #ffffff;
+  --mdr-raised-bg: #2a2a2d;
+  --mdr-text: #e3e3e8;
+  --mdr-heading: #f5f5f7;
   --mdr-muted: #98989d;
   --mdr-accent: #0a84ff;
   --mdr-link: #2997ff;
@@ -17,15 +18,19 @@
   --mdr-syntax-keyword: #ff7ab2;
   --mdr-syntax-string: #ff8170;
   --mdr-syntax-number: #d9c97c;
-  --mdr-syntax-comment: #7f8c98;
+  --mdr-syntax-comment: #919eaa;
   --mdr-syntax-function: #67b7a4;
   --mdr-syntax-type: #6bdfff;
-  --mdr-code-text: #f5f5f7;
+  --mdr-code-text: #dcdce2;
   --mdr-font-latin: 'Inter Variable';
-  --mdr-font-cjk: 'Microsoft YaHei UI';
+  --mdr-font-cjk: 'MDR Sans SC', 'Microsoft YaHei UI';
   --mdr-font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, var(--mdr-font-cjk), monospace;
   --mdr-font-size: 16px;
   --mdr-line-height: 1.75;
+  --mdr-weight-body: 370;
+  --mdr-weight-strong: 580;
+  --mdr-weight-heading: 625;
+  --mdr-weight-code: 350;
   --mdr-doc-width: 720px;
   --mdr-radius: 10px;
   --mdr-space: 8px;

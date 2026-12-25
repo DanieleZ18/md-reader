@@ -152,8 +152,9 @@ async function boot(o: {
   }
 }
 
-const dialogs = () => document.querySelectorAll('.mdr-dialog').length
-const cancel = () => document.querySelector<HTMLElement>('.mdr-dialog-btn')!.click()
+// what has been closed fades out for a moment, which does not count
+const dialogs = () => document.querySelectorAll(':not(.mdr-leaving) > .mdr-dialog').length
+const cancel = () => document.querySelector<HTMLElement>(':not(.mdr-leaving) > .mdr-dialog .cancel')!.click()
 
 afterEach(() => {
   while (dialogs() > 0) cancel()

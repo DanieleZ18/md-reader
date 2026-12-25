@@ -1,33 +1,25 @@
+import { useRef } from 'react'
 import { tellingFolder, tellingName } from '../lib/paths'
 import { ui, useDocuments } from '../state/ui'
 import { closeDoc } from './actions'
+import { FileName } from './FileName'
 import { focusOnceReady } from './focusDocument'
-
-export function DocIcon() {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.2"
-      strokeLinejoin="round"
-    >
-      <path d="M4.5 1.5h4.5l3.5 3.5v9.5h-8z" />
-      <path d="M9 1.5V5h3.5" />
-    </svg>
-  )
-}
+import { Icon } from './Icon'
+import { useGlide, useRoom } from './motion'
 
 export function OpenedList() {
   const { docs, currentId } = useDocuments()
   const store = ui.get().store
+  const box = useRef<HTMLDivElement>(null)
+  useGlide(box, '.mdr-row.current')
+  // the folder tree comes after the list
+  useRoom(() => [...(box.current?.children ?? []), box.current?.nextElementSibling])
   return (
     <>
       <div className="mdr-sec-label">已打开</div>
-      {docs.length === 0 ? (
-        <div className="mdr-opened-empty">还没有打开的文件</div>
-      ) : (
-        docs.map((d) => {
+      {docs.length === 0 ? <div className="mdr-opened-empty">还没有打开的文件</div> : null}
+      <div className="mdr-opened" ref={box}>
+        {docs.map((d) => {
           const folder = tellingFolder(d, docs)
           return (
             <div
@@ -39,8 +31,8 @@ export function OpenedList() {
                 void focusOnceReady(d.id)
               }}
             >
-              <DocIcon />
-              <span className="name">{d.name}</span>
+              <Icon name="file" />
+              <FileName name={d.name} />
               {folder ? <span className="mdr-row-dir">{folder}</span> : null}
               <span className={d.dirty ? 'mdr-row-dot' : 'mdr-row-dot hidden'} aria-hidden="true" />
               <button
@@ -52,14 +44,12 @@ export function OpenedList() {
                   void closeDoc(d)
                 }}
               >
-                <span className="mdr-icon" aria-hidden="true">
-                  {'\uE8BB'}
-                </span>
+                <Icon name="close" />
               </button>
             </div>
           )
-        })
-      )}
+        })}
+      </div>
     </>
   )
 }

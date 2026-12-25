@@ -50,10 +50,11 @@ describe('switching documents', () => {
     scroller().scrollTop = 3000
     await sleep(300)
     const top = scroller().scrollTop
-    // where the text itself stands, not only the number
+    // where the text itself stands, not only the number; the view as a whole may move
+    const edge = () => scroller().getBoundingClientRect().top
     const heading = () =>
       [...m.editor.view().dom.querySelectorAll('h2')]
-        .map((h) => ({ text: h.textContent, y: Math.round(h.getBoundingClientRect().top) }))
+        .map((h) => ({ text: h.textContent, y: Math.round(h.getBoundingClientRect().top - edge()) }))
         .find((h) => h.y > 0)
     const seen = heading()
     expect(top).toBeGreaterThan(2000)
@@ -113,7 +114,8 @@ test('a click in the outline brings the heading to the top and leaves the focus 
     await sleep(300)
     const h = [...m.editor.view().dom.querySelectorAll('h2')][i]
     const y = h.getBoundingClientRect().top - scroller().getBoundingClientRect().top
-    expect(Math.abs(y)).toBeLessThan(3)
+    // just below the edge, where the text fades
+    expect(Math.abs(y - 30)).toBeLessThan(3)
     expect(rows().findIndex((r) => r.classList.contains('active'))).toBe(i)
     expect(m.editor.view().hasFocus()).toBe(false)
   }

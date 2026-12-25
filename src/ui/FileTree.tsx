@@ -1,17 +1,23 @@
-import { useEffect } from 'react'
+import { useEffect, type CSSProperties } from 'react'
 import { ui, useDocuments, useWorkspace } from '../state/ui'
 import { baseName, pathKey } from '../lib/paths'
 import type { WorkspaceSnapshot } from '../state/workspace'
 import { openFiles, openFolderViaDialog } from './actions'
+import { FileName } from './FileName'
 import { focusOnceReady, inputsSoFar } from './focusDocument'
-import { DocIcon } from './OpenedList'
+import { Icon } from './Icon'
+import { useLinger } from './motion'
 
-function DirRows(props: {
+interface Level {
   dir: string
   depth: number
   snap: WorkspaceSnapshot
   currentKey: string | null
-}) {
+}
+
+const indentOf = (depth: number) => ({ paddingLeft: 8 + depth * 14 })
+
+function DirRows(props: Level) {
   const ws = ui.get().workspace
   const slot = props.snap.dirs.get(pathKey(props.dir))
 
@@ -20,10 +26,10 @@ function DirRows(props: {
   }, [ws, slot, props.dir])
 
   if (!slot || slot.state === 'loading') return null
-  const indent = 8 + props.depth * 14
+  const indent = indentOf(props.depth)
   if (slot.state === 'error') {
     return (
-      <div className="mdr-tree-note" style={{ paddingLeft: indent }}>
+      <div className="mdr-tree-note" style={indent}>
         无法读取
       </div>
     )
@@ -31,57 +37,61 @@ function DirRows(props: {
   const entries = slot.state
   if (entries.length === 0) {
     return (
-      <div className="mdr-tree-note" style={{ paddingLeft: indent }}>
+      <div className="mdr-tree-note" style={indent}>
         没有 Markdown 文件
       </div>
     )
   }
   return (
     <>
-      {entries.map((e) => {
-        if (e.isDir) {
-          const open = props.snap.expanded.has(pathKey(e.path))
-          return (
-            <div key={e.path}>
-              <div
-                className="mdr-row"
-                style={{ paddingLeft: indent }}
-                onClick={() => ws?.toggle(e.path)}
-              >
-                <span
-                  className={`mdr-icon mdr-chevron${open ? ' open' : ''}`}
-                  aria-hidden="true"
-                >
-                  {'\uE76C'}
-                </span>
-                <span className="name">{e.name}</span>
-              </div>
-              {open ? (
-                <DirRows
-                  dir={e.path}
-                  depth={props.depth + 1}
-                  snap={props.snap}
-                  currentKey={props.currentKey}
-                />
-              ) : null}
-            </div>
-          )
-        }
-        const current =
-          props.currentKey !== null && pathKey(e.path) === props.currentKey
-        return (
+      {entries.map((e) =>
+        e.isDir ? (
+          <Dir key={e.path} {...props} dir={e.path} name={e.name} />
+        ) : (
           <div
             key={e.path}
-            className={current ? 'mdr-row current' : 'mdr-row'}
-            style={{ paddingLeft: indent }}
+            className={
+              props.currentKey !== null && pathKey(e.path) === props.currentKey
+                ? 'mdr-row current'
+                : 'mdr-row'
+            }
+            style={indent}
             onClick={() => void openRow(e.path)}
           >
-            <DocIcon />
-            <span className="name">{e.name}</span>
+            <Icon name="file" />
+            <FileName name={e.name} />
           </div>
-        )
-      })}
+        ),
+      )}
     </>
+  )
+}
+
+function Dir({ name, ...level }: Level & { name: string }) {
+  const { dir, depth, snap } = level
+  const open = snap.expanded.has(pathKey(dir))
+  // the rows stay until the folder has closed over them
+  const shown = useLinger(open, 200)
+  return (
+    <div>
+      <div
+        className="mdr-row"
+        style={indentOf(depth)}
+        onClick={() => ui.get().workspace?.toggle(dir)}
+      >
+        <Icon name="chevron" className={open ? 'mdr-chevron open' : 'mdr-chevron'} />
+        <span className="name">{name}</span>
+      </div>
+      {shown ? (
+        <div
+          className={open ? 'mdr-branch' : 'mdr-branch closing'}
+          style={{ '--depth': depth + 1 } as CSSProperties}
+          inert={!open}
+        >
+          <DirRows {...level} depth={depth + 1} />
+        </div>
+      ) : null}
+    </div>
   )
 }
 
@@ -106,25 +116,24 @@ export function FileTree() {
           className="mdr-tree-open-btn"
           onClick={() => void openFolderViaDialog()}
         >
+          <Icon name="folder" />
           打开文件夹…<span className="mdr-kbd">Ctrl+Shift+O</span>
         </button>
       </div>
     )
   }
   return (
-    <>
+    <div className="mdr-tree">
       <div className="mdr-sec-label mdr-tree-head">
         <span className="mdr-tree-root">{baseName(snap.root.path) || snap.root.path}</span>
         <button
           type="button"
-          className="mdr-tree-folder-btn"
+          className="mdr-icon-btn mdr-tree-folder-btn"
           aria-label="打开文件夹"
           title="打开文件夹（Ctrl+Shift+O）"
           onClick={() => void openFolderViaDialog()}
         >
-          <span className="mdr-icon" aria-hidden="true">
-            {'\uE838'}
-          </span>
+          <Icon name="folder" />
         </button>
       </div>
       {snap.root.single ? (
@@ -140,6 +149,6 @@ export function FileTree() {
         </div>
       ) : null}
       <DirRows dir={snap.root.path} depth={0} snap={snap} currentKey={currentKey} />
-    </>
+    </div>
   )
 }

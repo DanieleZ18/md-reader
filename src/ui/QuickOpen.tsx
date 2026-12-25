@@ -4,6 +4,8 @@ import { fuzzyMatch } from '../lib/fuzzy'
 import { dirPrefix, pathKey } from '../lib/paths'
 import { openFiles } from './actions'
 import { focusBack, focusOnceReady, inputsSoFar } from './focusDocument'
+import { Icon } from './Icon'
+import { useFadeOut } from './motion'
 import type { Candidate } from '../state/workspace'
 import type { DocumentStore } from '../state/documents'
 
@@ -21,7 +23,7 @@ interface Row {
 function shownDir(cand: Candidate, rootPrefix: string | null): string {
   if (!cand.path) return '未保存'
   const prefix = dirPrefix(cand.dir)
-  if (prefix === rootPrefix) return '.'
+  if (prefix === rootPrefix) return ''
   return rootPrefix !== null && prefix.startsWith(rootPrefix) ? cand.dir.slice(rootPrefix.length) : cand.dir
 }
 
@@ -42,9 +44,11 @@ export function QuickOpen({ store }: { store: DocumentStore }) {
   const [before] = useState(() => document.activeElement)
   const [query, setQuery] = useState('')
   const [sel, setSel] = useState(0)
+  const overlayRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const pointer = useRef<{ x: number; y: number } | null>(null)
+  useFadeOut(overlayRef)
 
   useLayoutEffect(() => {
     setQuery('')
@@ -153,6 +157,7 @@ export function QuickOpen({ store }: { store: DocumentStore }) {
 
   return (
     <div
+      ref={overlayRef}
       className="mdr-overlay"
       onMouseDown={(e) => {
         // or the click takes the keyboard away from the search field
@@ -162,14 +167,18 @@ export function QuickOpen({ store }: { store: DocumentStore }) {
       onMouseMove={onPointer}
     >
       <div className="mdr-quickopen" role="dialog" aria-label="快速打开">
-        <input
-          ref={inputRef}
-          className="mdr-quickopen-input"
-          placeholder="按文件名查找"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={onKey}
-        />
+        <div className="mdr-quickopen-field">
+          <Icon name="search" />
+          <input
+            ref={inputRef}
+            className="mdr-quickopen-input"
+            placeholder="按文件名查找"
+            spellCheck={false}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={onKey}
+          />
+        </div>
         <div className="mdr-quickopen-list" ref={listRef}>
           {rows.length === 0 ? (
             <div className="mdr-tree-note mdr-quickopen-empty">
@@ -182,8 +191,11 @@ export function QuickOpen({ store }: { store: DocumentStore }) {
                 className={i === sel ? 'mdr-quickrow sel' : 'mdr-quickrow'}
                 onClick={() => void openRow(r)}
               >
+                <Icon name="file" />
                 <div className="mdr-quickrow-name">{marked(r.cand.name, r.positions)}</div>
-                <div className="mdr-quickrow-dir">{marked(r.dir, r.dirPositions)}</div>
+                <div className="mdr-quickrow-dir">
+                  <span>{marked(r.dir, r.dirPositions)}</span>
+                </div>
               </div>
             ))
           )}

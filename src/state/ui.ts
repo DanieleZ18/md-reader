@@ -8,6 +8,8 @@ export type SidebarView = 'files' | 'outline'
 export interface UiState {
   headings: { level: number; text: string; pos: number }[]
   message: string
+  /** it tells of text that is lost or not in its file; the next message starts without */
+  messageBad: boolean
   sidebarView: SidebarView
   sidebarCollapsed: boolean
   store: DocumentStore | null
@@ -26,6 +28,7 @@ let sidebarKey: string | null = SIDEBAR_KEY
 let state: UiState = {
   headings: [],
   message: '',
+  messageBad: false,
   sidebarView: 'files',
   sidebarCollapsed: localStorage.getItem(SIDEBAR_KEY) === '1',
   store: null,
@@ -47,7 +50,7 @@ export const ui = {
     return state
   },
   set(patch: Partial<UiState>) {
-    state = { ...state, ...patch }
+    state = { ...state, ...('message' in patch ? { messageBad: false } : {}), ...patch }
     emit()
   },
   subscribe(cb: () => void) {

@@ -1,10 +1,11 @@
 // What typing, pasting and the commands of tables and links do to the text, in
 // the real app: every result is also saved and opened again.
 import { beforeEach, describe, expect, test } from 'vitest'
-import { cdp, page, userEvent } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 import type { Node as PMNode } from 'prosemirror-model'
 import { TextSelection } from 'prosemirror-state'
 import { mountApp } from './mountApp'
+import { mouseAt } from './mouse'
 import { ui } from '../src/state/ui'
 
 type App = Awaited<ReturnType<typeof mountApp>>
@@ -135,20 +136,9 @@ async function check(m: App, act: () => Promise<unknown>, wanted: string) {
   expect(m.editor.view().state.doc.eq(before)).toBe(true)
 }
 
-/** real mouse events, in coordinates of the page that holds the frame of the test */
-async function mouse(type: string, el: Element, dx = 0.5, more: object = {}) {
-  const frame = window.frameElement as HTMLElement
-  const box = frame.getBoundingClientRect()
-  const scale = box.width / frame.clientWidth
+async function mouse(type: Parameters<typeof mouseAt>[0], el: Element, dx = 0.5, more: object = {}) {
   const r = el.getBoundingClientRect()
-  await (cdp() as unknown as { send(method: string, params: object): Promise<unknown> }).send('Input.dispatchMouseEvent', {
-    type,
-    x: box.left + (r.left + r.width * dx) * scale,
-    y: box.top + (r.top + r.height / 2) * scale,
-    button: type === 'mouseMoved' && !('buttons' in more) ? 'none' : 'left',
-    clickCount: type === 'mouseMoved' ? 0 : 1,
-    ...more,
-  })
+  await mouseAt(type, r.left + r.width * dx, r.top + r.height / 2, more)
   await sleep(25)
 }
 async function click(el: Element) {

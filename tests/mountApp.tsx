@@ -1,5 +1,6 @@
 import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
+import { flushSync } from 'react-dom'
+import { createRoot, type Root } from 'react-dom/client'
 import '@fontsource-variable/inter'
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { AppShell } from '../src/ui/AppShell'
@@ -35,6 +36,12 @@ export class TestHost implements AppHost {
   }
 }
 
+/**
+ * The window of the test before. All of them follow the one state of the page, so
+ * a shell that is no longer on it would still open its panels and move the focus.
+ */
+let shown: Root | null = null
+
 export async function mountApp(opts?: {
   markdown?: string
   name?: string
@@ -60,16 +67,21 @@ export async function mountApp(opts?: {
     }
   })
 
+  shown?.unmount()
+  document.getElementById('root')?.remove()
   const root = document.createElement('div')
   root.id = 'root'
   document.body.appendChild(root)
 
   applyTheme()
-  createRoot(root).render(
-    <StrictMode>
-      <AppShell />
-    </StrictMode>,
-  )
+  shown = createRoot(root)
+  flushSync(() => {
+    shown!.render(
+      <StrictMode>
+        <AppShell />
+      </StrictMode>,
+    )
+  })
   await nextFrame()
 
   const { createEditor } = await import('../src/editor/createEditor')

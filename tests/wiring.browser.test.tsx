@@ -30,14 +30,15 @@ async function makeDirty(store: DocumentStore, editor: EditorHandle) {
   await waitFor(() => store.current()?.dirty === true)
 }
 
+// what has been closed fades out for a moment, which does not count
 const dialogButton = (label: string) => {
-  const all = [...document.querySelectorAll('.mdr-dialog-btn')] as HTMLElement[]
+  const all = [...document.querySelectorAll(':not(.mdr-leaving) > .mdr-dialog .mdr-dialog-btn')] as HTMLElement[]
   const b = all.find((x) => x.textContent === label)
   if (!b) throw new Error(`no dialog button ${label}`)
   return b
 }
-const dialogShown = () => document.querySelector('.mdr-dialog') !== null
-const dialogs = () => document.querySelectorAll('[role=alertdialog]').length
+const dialogShown = () => document.querySelector(':not(.mdr-leaving) > .mdr-dialog') !== null
+const dialogs = () => document.querySelectorAll(':not(.mdr-leaving) > [role=alertdialog]').length
 const shellInert = () => [...document.querySelectorAll<HTMLElement>('.mdr-shell')].at(-1)!.inert
 const inDocument = (editor: EditorHandle) => editor.view().hasFocus()
 
@@ -252,6 +253,16 @@ describe('keyboard focus', () => {
     await waitFor(() => inDocument(editor))
   })
 
+  test('the button of the empty window does the same as Ctrl+O', async () => {
+    const { store, editor, files } = await mountApp()
+    files.put('D:\\test\\picked.md', 'x\n')
+    mockIPC((cmd) => (cmd === 'plugin:dialog|open' ? ['D:\\test\\picked.md'] : null))
+    const button = [...document.querySelectorAll('.mdr-empty-action')].find((b) => b.textContent!.includes('打开文件'))!
+    await userEvent.click(button)
+    await waitFor(() => store.current()?.name === 'picked.md')
+    await waitFor(() => inDocument(editor))
+  })
+
   test('a click in the sidebar: the caret is in the document that was clicked', async () => {
     const { store, editor, files, workspace } = await mountApp({ markdown: 'one\n', name: 'first.md' })
     files.put('D:\\test\\other.md', 'x\n')
@@ -375,7 +386,7 @@ describe('keyboard focus', () => {
     await waitFor(() => store.snapshot().docs.length === 2)
     await store.ready(store.current()!.id)
     await waitFor(() => inDocument(editor))
-    expect(document.querySelector('.mdr-quickopen')).toBeNull()
+    expect(document.querySelector(':not(.mdr-leaving) > .mdr-quickopen')).toBeNull()
     await userEvent.keyboard('note')
     expect(editor.getMarkdown()).toBe('note\n')
   })

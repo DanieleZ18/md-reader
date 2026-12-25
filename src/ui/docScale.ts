@@ -2,13 +2,17 @@ import { docScale } from '../lib/docScale'
 import { themes } from '../state/themes'
 
 /**
- * Keeps --mdr-scale in sync with the width of the given .mdr-scroll element.
- * ResizeObserver (rAF-throttled) covers window/sidebar resizes; a synchronous
+ * Keeps --mdr-scale in sync with the width of the window. The room beside the
+ * open sidebar counts, whether it is open or not: text that changed its size
+ * with the sidebar would have to be laid out anew, all of it, just as things
+ * begin to move. ResizeObserver (rAF-throttled) covers the window; a synchronous
  * themes subscription covers theme and doc-width changes so the first frame
  * after applyEntry already has the right scale. Only writes when the
  * quantized value changes.
  */
-export function installDocScale(scroller: HTMLElement): () => void {
+export function installDocScale(shell: HTMLElement): () => void {
+  const scroller = shell.querySelector<HTMLElement>('.mdr-scroll')!
+  const sidebar = shell.querySelector<HTMLElement>('.mdr-sidebar')!
   let raf = 0
   let last = Number.NaN
 
@@ -17,7 +21,7 @@ export function installDocScale(scroller: HTMLElement): () => void {
       getComputedStyle(document.documentElement).getPropertyValue('--mdr-doc-width'),
     )
     const next = themes.get().settings.scaleWithWindow
-      ? docScale(scroller.clientWidth, Number.isFinite(dw) ? dw : 720)
+      ? docScale(shell.clientWidth - sidebar.offsetWidth, Number.isFinite(dw) ? dw : 720)
       : 1
     if (next === last) return
     const prev = last
@@ -74,7 +78,7 @@ export function installDocScale(scroller: HTMLElement): () => void {
   }
 
   const ro = new ResizeObserver(schedule)
-  ro.observe(scroller)
+  ro.observe(shell)
   const unsub = themes.subscribe(apply)
   apply()
 

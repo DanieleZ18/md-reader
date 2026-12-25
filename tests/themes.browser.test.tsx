@@ -13,9 +13,6 @@ import {
   themes,
 } from '../src/state/themes'
 import { toggleSettings, ui } from '../src/state/ui'
-import appleLight from '../src/themes/apple-light.css?raw'
-import appleDark from '../src/themes/apple-dark.css?raw'
-import paper from '../src/themes/paper.css?raw'
 import template from '../src/themes/template.css?raw'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -63,13 +60,9 @@ const STABLE_VARS = [
 ]
 
 describe('bundled themes and template', () => {
-  const cases: [string, string][] = [
-    ['apple-light', appleLight],
-    ['apple-dark', appleDark],
-    ['paper', paper],
-    ['template', template],
-  ]
-  for (const [label, css] of cases) {
+  const bundled = themes.get().entries.map((e) => [e.id, e.css] as const)
+  test('there are some', () => expect(bundled.length).toBeGreaterThan(5))
+  for (const [label, css] of [...bundled, ['template', template] as const]) {
     test(`${label} passes check and defines all stable variables`, () => {
       const r = checkTheme(css)
       expect(r.ok, JSON.stringify(r)).toBe(true)
@@ -313,4 +306,44 @@ describe('themes that take a moment to read', () => {
     await started
     expect(themes.get().currentId).toBe('file:night.css')
   })
+})
+
+test('a theme with a radius of plain 0, or without one, still has its sheet', async () => {
+  document.body.innerHTML = ''
+  ui.set({ settingsOpen: false, quickOpen: false })
+  await page.viewport(1000, 720)
+  await mountApp({ markdown: 'text\n' })
+  const files = ['--mdr-radius: 0;', ''].map((line, i) => ({
+    name: `square${i}.css`,
+    css: template.replace('@name 模板主题', `@name 方角${i}`).replace('--mdr-radius: 10px;', line),
+  }))
+  await initThemes({ sessionKey: 'square', backend: fakeBackend(files).backend })
+  const width = (side: string) => document.querySelector(`.mdr-sheet-${side}`)!.getBoundingClientRect().width
+  for (const { name, css } of files) {
+    expect(css).not.toContain('--mdr-radius: 10px')
+    await setSettings({ appearance: 'light', lightTheme: `file:${name}` })
+    await waitFor(() => themes.get().currentId === `file:${name}`)
+    expect(width('r'), name).toBeGreaterThan(400)
+    expect(width('l'), name).toBeGreaterThan(200)
+  }
+})
+
+test('the template is offered as a theme only when it has a name of its own', async () => {
+  document.body.innerHTML = ''
+  ui.set({ settingsOpen: false, quickOpen: false })
+  const renamed = template.replace('@name 模板主题', '@name 我的纸')
+  const fb = fakeBackend([
+    { name: 'template.css', css: template },
+    { name: 'mine.css', css: renamed },
+  ])
+  await initThemes({ sessionKey: 'template-test', backend: fb.backend })
+  await mountApp({ markdown: 'one\n' })
+  ui.set({ settingsOpen: true })
+  const names = () => [...document.querySelectorAll('.mdr-theme-row-name')].map((e) => e.textContent)
+  await waitFor(() => names().includes('我的纸'))
+  expect(names()).not.toContain('模板主题')
+  fb.files[0].css = renamed.replace('我的纸', '改过的模板')
+  fb.fireChanged()
+  await waitFor(() => names().includes('改过的模板'))
+  ui.set({ settingsOpen: false })
 })

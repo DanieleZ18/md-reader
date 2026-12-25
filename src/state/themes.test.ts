@@ -27,12 +27,12 @@ const entry = (id: string, mode: 'light' | 'dark', ok = true): ThemeEntry => ({
     : { ok: false, reason: 'remote-url' },
 })
 
-const appleL = entry('builtin:apple-light', 'light')
-const appleD = entry('builtin:apple-dark', 'dark')
+const standardL = entry(DEFAULT_SETTINGS.lightTheme, 'light')
+const standardD = entry(DEFAULT_SETTINGS.darkTheme, 'dark')
 const paper = entry('builtin:paper', 'light')
 const mine = entry('file:mine.css', 'light')
 const mineDark = entry('file:dark.css', 'dark')
-const entries = [appleL, appleD, paper, mine, mineDark]
+const entries = [paper, standardL, standardD, mine, mineDark]
 
 describe('resolveThemeId / resolvedAppearance', () => {
   const s = (appearance: 'system' | 'light' | 'dark') => ({
@@ -60,20 +60,20 @@ describe('pickEntry fallback', () => {
       reason: null,
     })
   })
-  test('missing theme falls back to same-mode Apple', () => {
+  test('missing theme falls back to the default of the same mode', () => {
     const r = pickEntry(entries, 'file:gone.css', 'dark')
-    expect(r.entry).toBe(appleD)
+    expect(r.entry).toBe(standardD)
     expect(r.reason).toContain('gone.css')
   })
   test('failed check falls back with a reason', () => {
     const bad = entry('file:bad.css', 'light', false)
     const r = pickEntry([...entries, bad], 'file:bad.css', 'light')
-    expect(r.entry).toBe(appleL)
+    expect(r.entry).toBe(standardL)
     expect(r.reason).toBe('含网络地址')
   })
   test('mode mismatch falls back', () => {
     const r = pickEntry(entries, 'file:dark.css', 'light')
-    expect(r.entry).toBe(appleL)
+    expect(r.entry).toBe(standardL)
   })
 })
 
@@ -122,6 +122,21 @@ describe('settings persistence', () => {
     expect(s.fontSize).toBe(20)
     expect(s.appearance).toBe('system')
   })
+  test('whoever still has the default themes of 0.1 gets the new ones, a choice is kept', () => {
+    const st = mem()
+    const load = (o: object) => {
+      st.setItem('mdr.settings', JSON.stringify(o))
+      const { lightTheme, darkTheme } = loadSettings(st, 'mdr.settings')
+      return [lightTheme, darkTheme]
+    }
+    const apple = { lightTheme: 'builtin:apple-light', darkTheme: 'builtin:apple-dark' }
+    // as 0.1 wrote them, with some other setting changed
+    expect(load({ ...apple, fontSize: 17 })).toEqual(['builtin:tianqing-light', 'builtin:tianqing-dark'])
+    expect(load({ ...apple, lightTheme: 'builtin:paper' })).toEqual(['builtin:paper', 'builtin:tianqing-dark'])
+    expect(load({ ...apple, darkTheme: 'file:mine.css' })).toEqual(['builtin:tianqing-light', 'file:mine.css'])
+    // chosen again since then
+    expect(load({ ...DEFAULT_SETTINGS, ...apple })).toEqual([apple.lightTheme, apple.darkTheme])
+  })
 })
 
 describe('copying a theme', () => {
@@ -164,8 +179,14 @@ test('the bundled themes are usable in the built app', async () => {
     /* @vite-ignore */ `data:text/javascript,${encodeURIComponent(code)}`
   )) as typeof import('./themes')
   expect(built.themes.get().entries.map((e) => [e.name, e.mode, e.check.ok])).toEqual([
+    ['天青', 'light', true],
+    ['天青', 'dark', true],
+    ['青灯', 'light', true],
+    ['青灯', 'dark', true],
+    ['朱批', 'light', true],
+    ['朱批', 'dark', true],
+    ['纸张', 'light', true],
     ['Apple 浅色', 'light', true],
     ['Apple 深色', 'dark', true],
-    ['纸张', 'light', true],
   ])
 }, 60_000)

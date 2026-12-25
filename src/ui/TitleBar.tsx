@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
-export function CaptionButtons() {
+export function useMaximized(): boolean {
   const [maximized, setMaximized] = useState(false)
   useEffect(() => {
     const win = getCurrentWindow()
@@ -14,6 +14,10 @@ export function CaptionButtons() {
       void un.then((f) => f())
     }
   }, [])
+  return maximized
+}
+
+export function CaptionButtons({ maximized }: { maximized: boolean }) {
   const win = getCurrentWindow()
   return (
     <>

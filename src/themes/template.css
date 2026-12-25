@@ -18,15 +18,31 @@
    @mode 只能是 light 或 dark。 */
 
 :root {
-  /* 窗口与侧栏 */
+  /* 窗口与侧栏。文档是放在窗口上的一张纸，纸四周和侧栏是同一块底色 */
   --mdr-window-bg: transparent;            /* 窗口底色，transparent 透出系统材质 */
-  --mdr-sidebar-bg: rgba(245, 245, 247, 0.62); /* 侧栏底色，建议带透明度透出毛玻璃 */
-  --mdr-sidebar-opacity: 1;                /* 侧栏底色层的不透明度（不影响侧栏内容） */
+  --mdr-sidebar-bg: rgba(245, 245, 247, 0.62); /* 侧栏、标题栏和纸四周的底色，建议带
+                                              透明度透出毛玻璃；也可以写渐变。
+                                              浅色主题想配深色侧栏时，上面的文字和
+                                              按钮要另给颜色：
+                                              .mdr-sidebar, .mdr-strip,
+                                              .mdr-sidebar-toggle {
+                                                --mdr-text: #e6e6ea;
+                                                --mdr-heading: #ffffff;
+                                                --mdr-muted: #a9a9b2;
+                                                --mdr-faint: #85858f;
+                                                --mdr-raised-bg: #3a4152;
+                                                --mdr-hover: rgba(255, 255, 255, 0.07);
+                                                --mdr-active: rgba(255, 255, 255, 0.12) } */
+  --mdr-sidebar-opacity: 1;                /* 上面这层底色的不透明度（不影响文字） */
   --mdr-border: rgba(0, 0, 0, 0.08);       /* 分隔线、描边 */
 
   /* 文档 */
-  --mdr-doc-bg: #ffffff;                   /* 文档底色 */
-  --mdr-doc-pattern: none;                 /* 文档背景图案，如 url(./纸纹.png) */
+  --mdr-doc-bg: #ffffff;                   /* 文档底色，要不透明的颜色 */
+  --mdr-doc-pattern: none;                 /* 文档背景图案，如 url(./纸纹.png)。
+                                              大小和重复方式写在 .mdr-pane 上，如
+                                              .mdr-pane { background-size: cover }；
+                                              图案很明显时可以关掉上下边缘的淡出：
+                                              .mdr-edge { display: none } */
   --mdr-text: #1d1d1f;                     /* 正文颜色 */
   --mdr-heading: #1d1d1f;                  /* 标题颜色 */
   --mdr-muted: #6e6e73;                    /* 次要文字（引用、说明、占位） */
@@ -60,10 +76,42 @@
   --mdr-radius: 10px;                      /* 圆角（卡片、按钮、代码块） */
   --mdr-space: 8px;                        /* 基础间距单位 */
 
-  /* 可选：界面字体（侧栏、标题栏、设置面板等界面文字，与正文分开）。
-     不写时用默认 'Inter Variable', 'Microsoft YaHei UI' 加系统回退；
-     主题只改正文字体的话不需要写它。 */
+  /* ── 可选 ──────────────────────────────────────────
+     下面这些可以不写，不写时用注释里给出的值。要用就去掉注释。 */
+
+  /* 界面字体：侧栏、标题栏、设置面板等界面文字，与正文分开。 */
   /* --mdr-font-ui: 'Inter Variable', 'Microsoft YaHei UI', sans-serif; */
+
+  /* 菜单、对话框、提示条的底色。不写时与文档底色相同；深色主题
+     建议比文档底色亮一点，浮在上面的东西才分得出来。 */
+  /* --mdr-raised-bg: var(--mdr-doc-bg); */
+
+  /* 最淡的文字和图标：扩展名、快捷键、没打勾的方框。 */
+  /* --mdr-faint: color-mix(in srgb, var(--mdr-muted) 72%, transparent); */
+
+  /* 压在强调色上面的文字和勾。不写时按强调色的明暗自动选白或黑。 */
+  /* --mdr-on-accent: #fff; */
+
+  /* 小浮条（查找条、选中文字的工具条）的阴影。不写时与上面的浮层阴影相同；
+     浮层阴影很大时，小浮条最好另给一个小的。 */
+  /* --mdr-shadow-s: 0 1px 2px rgba(0, 0, 0, 0.06), 0 6px 16px -4px rgba(0, 0, 0, 0.17); */
+
+  /* 字重：正文、粗体、标题、代码。深色底上字会显得粗，可以减 20～50。 */
+  /* --mdr-weight-body: 400; */
+  /* --mdr-weight-strong: 600; */
+  /* --mdr-weight-heading: 650; */
+  /* --mdr-weight-code: 400; */
+
+  /* 行内代码的颜色，它的底色也会带上一点。 */
+  /* --mdr-code-inline: var(--mdr-code-text); */
+
+  /* 对话框打开时，盖在后面的那层暗色。 */
+  /* --mdr-scrim: rgba(0, 0, 0, 0.24); */
+
+  /* 查找结果：全部匹配的底色、当前这一个的底色和文字。 */
+  /* --mdr-find: rgba(255, 193, 46, 0.3); */
+  /* --mdr-find-current: #ffc83d; */
+  /* --mdr-find-text: #1f1600; */
 
   /* --mdr-scale 不属于主题接口：它由应用按文档区宽度计算（1~1.25，
      窗口够宽时把正文整体放大），主题不要设置它。 */

@@ -191,7 +191,8 @@ const F = '```'
 const para = (i: number, text = '') => `para ${i} ${text}\n`
 const paras = (n: number, text = '') => Array.from({ length: n }, (_, i) => para(i, text)).join('\n')
 const scroller = () => document.querySelector<HTMLElement>('.mdr-scroll')!
-const bar = () => document.querySelector<HTMLElement>('.mdr-findbar')
+// not the picture of it that fades out
+const bar = () => document.querySelector<HTMLElement>('.mdr-findbar:not(.mdr-leaving)')
 const input = () => bar()!.querySelector('input')!
 const count = () => bar()?.querySelector('.mdr-find-count')?.textContent
 

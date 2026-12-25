@@ -1,0 +1,47 @@
+/* @name 青灯
+   @author MD Reader
+   @mode dark */
+:root {
+  --mdr-window-bg: transparent;
+  --mdr-sidebar-bg: rgba(8, 21, 16, 0.84);
+  --mdr-sidebar-opacity: 1;
+  --mdr-doc-bg: #16221d;
+  --mdr-doc-pattern: none;
+  --mdr-raised-bg: #202f29;
+  --mdr-text: #dddfd5;
+  --mdr-heading: #f4f4ea;
+  --mdr-muted: #a0ada2;
+  --mdr-faint: #6b796f;
+  --mdr-accent: #e1be70;
+  --mdr-on-accent: #201a06;
+  --mdr-link: #e3c67f;
+  --mdr-border: rgba(209, 229, 204, 0.1);
+  --mdr-code-bg: #0e1a15;
+  --mdr-code-inline: #e1d6ad;
+  --mdr-syntax-keyword: #deba72;
+  --mdr-syntax-string: #91cea6;
+  --mdr-syntax-number: #e89e7d;
+  --mdr-syntax-comment: #7c8a80;
+  --mdr-syntax-function: #90d5d0;
+  --mdr-syntax-type: #e4a5ae;
+  --mdr-code-text: #d5d9cf;
+  --mdr-font-latin: 'Inter Variable';
+  --mdr-font-cjk: 'MDR Sans SC', 'Microsoft YaHei UI';
+  --mdr-font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, var(--mdr-font-cjk), monospace;
+  --mdr-font-size: 16px;
+  --mdr-line-height: 1.75;
+  --mdr-weight-body: 370;
+  --mdr-weight-strong: 580;
+  --mdr-weight-heading: 625;
+  --mdr-weight-code: 350;
+  --mdr-doc-width: 720px;
+  --mdr-radius: 10px;
+  --mdr-space: 8px;
+  --mdr-hover: rgba(209, 229, 204, 0.05);
+  --mdr-active: rgba(209, 229, 204, 0.105);
+  --mdr-selection: rgba(225, 190, 112, 0.24);
+  --mdr-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 6px rgba(0, 0, 0, 0.28), 0 28px 64px -12px rgba(0, 0, 0, 0.62);
+  --mdr-shadow-s: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 20px -6px rgba(0, 0, 0, 0.5);
+  --mdr-scrim: rgba(0, 0, 0, 0.36);
+  --mdr-danger: #f07f77;
+}

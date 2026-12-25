@@ -202,6 +202,7 @@ class FakeEditor implements EditorHandle {
     return []
   }
   scrollToPos() {}
+  keepPlace() {}
   setResolver() {}
   setLinkHandler() {}
   setNoticeHandler() {}

@@ -13,6 +13,8 @@ import {
 import { ui, useDocuments } from '../state/ui'
 import { boxesIn, markMatches, shownLines } from './areaMatches'
 import { focusShownDocument } from './focusDocument'
+import { Icon } from './Icon'
+import { useFadeOut } from './motion'
 
 const HL_ALL = 'mdr-find'
 const HL_CUR = 'mdr-find-current'
@@ -194,7 +196,9 @@ function Bar() {
   const [composing, setComposing] = useState(false)
   const [count, setCount] = useState(0)
   const [cur, setCur] = useState(0)
+  const barRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  useFadeOut(barRef)
   const timerRef = useRef(0)
   const stateRef = useRef({ query: '', sourceMode: false, open: false })
   stateRef.current = { query, sourceMode, open: doc !== null }
@@ -563,7 +567,8 @@ function Bar() {
   }, [found, jump, close])
 
   return (
-    <div className="mdr-findbar" role="search">
+    <div className="mdr-findbar" role="search" ref={barRef}>
+      <Icon name="search" />
       <input
         ref={inputRef}
         className="mdr-find-input"
@@ -585,36 +590,30 @@ function Bar() {
       </span>
       <button
         type="button"
-        className="mdr-find-btn"
+        className="mdr-icon-btn mdr-find-btn"
         aria-label="上一个"
         title="上一个（Shift+回车）"
         onClick={() => jump(-1)}
       >
-        <span className="mdr-icon" aria-hidden="true">
-          {'\uE70E'}
-        </span>
+        <Icon name="up" />
       </button>
       <button
         type="button"
-        className="mdr-find-btn"
+        className="mdr-icon-btn mdr-find-btn"
         aria-label="下一个"
         title="下一个（回车）"
         onClick={() => jump(1)}
       >
-        <span className="mdr-icon" aria-hidden="true">
-          {'\uE70D'}
-        </span>
+        <Icon name="down" />
       </button>
       <button
         type="button"
-        className="mdr-find-btn"
+        className="mdr-icon-btn mdr-find-btn"
         aria-label="关闭"
         title="关闭（Esc）"
         onClick={close}
       >
-        <span className="mdr-icon" aria-hidden="true">
-          {'\uE711'}
-        </span>
+        <Icon name="close" />
       </button>
     </div>
   )

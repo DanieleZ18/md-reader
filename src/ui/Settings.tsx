@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import {
   DOC_WIDTH_RANGE,
   FONT_SIZE_RANGE,
   refreshThemes,
+  resolveThemeId,
   setSettings,
   themeCheckReason,
   themes,
@@ -11,10 +12,35 @@ import {
 } from '../state/themes'
 import { toggleSettings, ui } from '../state/ui'
 import { focusBack } from './focusDocument'
+import { spread, useFadeOut, useGlide } from './motion'
 
 const cssVar = (css: string, name: string): string => {
   const m = css.match(new RegExp(`${name}\\s*:\\s*([^;]+)`))
   return m ? m[1].trim() : ''
+}
+
+/** the parts of the small picture of a theme, and the variable that colours each */
+const picture: [part: string, variable: string][] = [
+  ['side', '--mdr-sidebar-bg'],
+  ['mark', '--mdr-active'],
+  ['row', '--mdr-muted'],
+  ['sheet', '--mdr-doc-bg'],
+  ['title', '--mdr-heading'],
+  ['line', '--mdr-text'],
+  ['line short', '--mdr-text'],
+  ['link', '--mdr-accent'],
+]
+
+/**
+ * The theme for the other mode changes nothing that could be seen. Neither does
+ * 跟随系统, as far as anyone can tell here: the web view knows the mode of the
+ * app. If Windows has the other one the theme follows a moment later, at once.
+ */
+function pick(patch: Parameters<typeof setSettings>[0], from: Element) {
+  const { settings, currentId } = themes.get()
+  const dark = window.matchMedia('(prefers-color-scheme: dark)').matches
+  if (resolveThemeId({ ...settings, ...patch }, dark) === currentId) void setSettings(patch)
+  else spread(() => setSettings(patch), from)
 }
 
 const appearances: { id: Appearance; label: string }[] = [
@@ -26,29 +52,31 @@ const appearances: { id: Appearance; label: string }[] = [
 function ThemeRow(props: {
   entry: ThemeEntry
   selected: boolean
-  onPick: () => void
+  onPick: (from: Element) => void
 }) {
   const { entry } = props
   const ok = entry.check.ok
-  const swatches = ['--mdr-doc-bg', '--mdr-text', '--mdr-accent'].map((v) => cssVar(entry.css, v))
   return (
     <button
       type="button"
       className={`mdr-theme-row${props.selected ? ' on' : ''}${ok ? '' : ' disabled'}`}
       disabled={!ok}
-      onClick={props.onPick}
+      aria-pressed={props.selected}
+      onClick={(e) => props.onPick(e.currentTarget)}
       title={ok ? entry.name : themeCheckReason(entry)}
     >
+      <span className={`mdr-theme-pic ${entry.mode}`} aria-hidden="true">
+        {picture.map(([part, variable]) => {
+          const value = cssVar(entry.css, variable) || 'transparent'
+          // the rows below the first are its shadows
+          const style = { background: value, color: value }
+          return <span key={part} className={`mdr-theme-swatch ${part}`} style={style} />
+        })}
+      </span>
       <span className="mdr-theme-row-name">{entry.name}</span>
-      {entry.author ? <span className="mdr-theme-row-author">{entry.author}</span> : null}
-      <span className="mdr-icon mdr-theme-check" aria-hidden="true">
-        {'\uE73E'}
-      </span>
-      <span className="mdr-theme-row-swatches" aria-hidden="true">
-        {swatches.map((c, i) => (
-          <span key={i} className="mdr-theme-swatch" style={{ background: c || 'transparent' }} />
-        ))}
-      </span>
+      {entry.author && entry.file ? (
+        <span className="mdr-theme-row-author">{entry.author}</span>
+      ) : null}
       {!ok ? <span className="mdr-theme-row-reason">{themeCheckReason(entry)}</span> : null}
     </button>
   )
@@ -58,7 +86,9 @@ function ThemeList(props: { mode: 'light' | 'dark'; label: string }) {
   const snap = useSyncExternalStore(themes.subscribe, themes.get)
   const key = props.mode === 'light' ? 'lightTheme' : 'darkTheme'
   const selectedId = snap.settings[key]
-  const list = snap.entries.filter((e) => (e.check.ok ? e.mode === props.mode : true))
+  // the template lies in the folder to be copied; it is a theme once it has a name
+  const template = (e: ThemeEntry) => e.file === 'template.css' && e.name === '模板主题' && e.id !== selectedId
+  const list = snap.entries.filter((e) => (e.check.ok ? e.mode === props.mode && !template(e) : true))
   return (
     <div className="mdr-settings-group">
       <div className="mdr-settings-label">{props.label}</div>
@@ -68,7 +98,7 @@ function ThemeList(props: { mode: 'light' | 'dark'; label: string }) {
             key={e.id}
             entry={e}
             selected={e.id === selectedId}
-            onPick={() => setSettings({ [key]: e.id })}
+            onPick={(from) => pick({ [key]: e.id }, from)}
           />
         ))}
         {list.length === 0 ? <div className="mdr-theme-empty">没有可用主题</div> : null}
@@ -95,6 +125,7 @@ function SliderRow(props: {
       10,
     ) || (props.var_ === '--mdr-font-size' ? 16 : 720)
   const current = value ?? themeValue
+  const part = (current - range.min) / (range.max - range.min)
   return (
     <div className="mdr-settings-row">
       <span className="mdr-settings-row-label">{label}</span>
@@ -105,12 +136,14 @@ function SliderRow(props: {
         max={range.max}
         step={props.var_ === '--mdr-font-size' ? 1 : 10}
         value={current}
+        aria-label={label}
+        style={{ '--part': part } as CSSProperties}
         onChange={(e) => props.onChange(Number(e.target.value))}
       />
       <span className="mdr-settings-row-value">
         {`${current} px`}
         {value === null ? (
-          <span className="mdr-settings-row-note"> · 跟随主题</span>
+          <span className="mdr-settings-row-note">，跟随主题</span>
         ) : (
           <button type="button" className="mdr-dialog-btn" onClick={() => props.onChange(null)}>
             重置
@@ -125,7 +158,11 @@ const intoView = (el: HTMLElement | null) => el?.scrollIntoView({ block: 'neares
 
 export function Settings() {
   const snap = useSyncExternalStore(themes.subscribe, themes.get)
+  const backdropRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  const modes = useRef<HTMLDivElement>(null)
+  useFadeOut(backdropRef)
+  useGlide(modes, '.on')
   // read while rendering: once this is on screen the page behind is inert and
   // has already lost the focus
   const [before] = useState(() => document.activeElement)
@@ -170,6 +207,7 @@ export function Settings() {
 
   return (
     <div
+      ref={backdropRef}
       className="mdr-dialog-backdrop"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) toggleSettings()
@@ -183,16 +221,16 @@ export function Settings() {
         aria-modal="true"
         aria-label="设置"
       >
-        <div className="mdr-dialog-title">设置</div>
-        <div className="mdr-settings-group">
-          <div className="mdr-settings-label">外观</div>
-          <div className="mdr-seg">
+        <div className="mdr-settings-head">
+          <div className="mdr-dialog-title">设置</div>
+          <div className="mdr-seg" ref={modes} role="group" aria-label="外观">
             {appearances.map((a) => (
               <button
                 key={a.id}
                 type="button"
                 className={snap.settings.appearance === a.id ? 'on' : ''}
-                onClick={() => setSettings({ appearance: a.id })}
+                aria-pressed={snap.settings.appearance === a.id}
+                onClick={(e) => pick({ appearance: a.id }, e.currentTarget)}
               >
                 {a.label}
               </button>
@@ -201,7 +239,7 @@ export function Settings() {
         </div>
         <ThemeList mode="light" label="浅色主题" />
         <ThemeList mode="dark" label="深色主题" />
-        <div className="mdr-settings-group">
+        <div className="mdr-settings-card">
           <SliderRow
             label="字号"
             var_="--mdr-font-size"
@@ -216,26 +254,28 @@ export function Settings() {
             range={DOC_WIDTH_RANGE}
             onChange={(v) => setSettings({ docWidth: v })}
           />
-          <label className="mdr-settings-check">
+          <label className="mdr-settings-row">
+            <span className="mdr-settings-row-label">随窗口放大</span>
             <input
               type="checkbox"
+              role="switch"
+              className="mdr-switch"
               checked={snap.settings.scaleWithWindow}
               onChange={(e) => setSettings({ scaleWithWindow: e.target.checked })}
             />
-            随窗口放大
           </label>
         </div>
         <div className="mdr-dialog-buttons">
           <button
             type="button"
-            className="mdr-dialog-btn secondary"
+            className="mdr-dialog-btn"
             onClick={() => attempt('打开主题文件夹', themes.openDir)}
           >
             打开主题文件夹
           </button>
           <button
             type="button"
-            className="mdr-dialog-btn secondary"
+            className="mdr-dialog-btn"
             onClick={() => attempt('复制主题', duplicate)}
           >
             复制为新主题

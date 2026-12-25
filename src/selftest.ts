@@ -74,7 +74,7 @@ export async function endSessionSelftest(
   await pause(1500)
   const questions = dialogs().length
   const minimized = await getCurrentWindow().isMinimized()
-  dialogs()[0]?.querySelector('button')?.click()
+  dialogs()[0]?.querySelector<HTMLElement>('.cancel')?.click()
   await pause(300)
   const cancelled = dialogs().length === 0
 

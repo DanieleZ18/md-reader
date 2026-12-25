@@ -24,9 +24,15 @@ export default defineConfig({
           environment: 'node',
           include: ['src/**/*.test.ts', 'tests/**/*.test.ts'],
           exclude: ['tests/**/*.browser.test.{ts,tsx}'],
+          // Vitest hands out other stylesheets empty; the themes are read
+          css: { include: /[\\/]src[\\/]themes[\\/]/ },
         },
       },
       {
+        // All dependencies are looked up before the first test. One that turns up
+        // in the middle is bundled anew with all the others, and then there are
+        // two Reacts on the page ("Invalid hook call").
+        optimizeDeps: { entries: ['src/main.tsx', 'tests/*.browser.test.{ts,tsx}'] },
         test: {
           name: 'browser',
           include: ['tests/**/*.browser.test.{ts,tsx}'],

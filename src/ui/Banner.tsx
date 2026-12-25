@@ -1,13 +1,25 @@
+import { useRef } from 'react'
 import { ui, useDocuments, useUi } from '../state/ui'
 import { saveDocElsewhere } from './actions'
+import { Icon } from './Icon'
+import { useRoom } from './motion'
 
 export function Banner() {
-  const { message } = useUi()
+  const { message, messageBad } = useUi()
   const { currentId } = useDocuments()
+  const box = useRef<HTMLDivElement>(null)
+  // the document makes room
+  useRoom(() => [box.current?.nextElementSibling])
   const store = ui.get().store
   const doc = currentId !== null ? (store?.get(currentId) ?? null) : null
 
-  const rows: { key: string; text: string; actions?: { label: string; primary?: boolean; onClick: () => void }[] }[] = []
+  const rows: {
+    key: string
+    text: string
+    /** the text on screen is not in the file */
+    bad?: boolean
+    actions?: { label: string; primary?: boolean; onClick: () => void }[]
+  }[] = []
   if (doc?.external === 'modified') {
     rows.push({
       key: 'modified',
@@ -25,12 +37,14 @@ export function Banner() {
   if (doc?.external === 'removed') {
     rows.push({
       key: 'removed',
+      bad: true,
       text: doc.readOnly ? '文件已被删除或移动' : '文件已被删除或移动，按 Ctrl+S 可重新保存',
     })
   }
   if (doc?.error) {
     rows.push({
       key: 'error',
+      bad: true,
       text: doc.error,
       actions:
         doc.errorFrom === 'place'
@@ -49,15 +63,16 @@ export function Banner() {
   if (message) {
     rows.push({
       key: 'message',
+      bad: messageBad,
       text: message,
       actions: [{ label: '关闭', onClick: () => ui.set({ message: '' }) }],
     })
   }
-  if (rows.length === 0) return null
   return (
-    <div className="mdr-banners">
+    <div className="mdr-banners" ref={box}>
       {rows.map((r) => (
-        <div key={r.key} className="mdr-banner">
+        <div key={r.key} className={r.bad ? 'mdr-banner bad' : 'mdr-banner'}>
+          <Icon name="notice" />
           <span className="mdr-banner-text">{r.text}</span>
           {r.actions?.map((a) => (
             <button
