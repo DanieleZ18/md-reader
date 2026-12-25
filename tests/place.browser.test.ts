@@ -71,6 +71,9 @@ function expectAtTop(seen: { text: string; y: number }, what = '') {
 async function scrollTo(share: number) {
   scroller().scrollTop = scroller().scrollHeight * share
   await sleep(250)
+  // into a block: in the gap between two, a pixel decides which of them is at the top
+  scroller().scrollTop += Math.max(0, atTop().y) + 5
+  await sleep(50)
   return atTop()
 }
 
@@ -450,7 +453,7 @@ describe('the mouse in the first and in the last lines', () => {
     for (const room of [0, 6]) {
       for (const to of ['the cell', 'the next cell']) {
         const what = `${room} px, within ${to}`
-        // the first press in a cell is the one that Milkdown answers itself
+        // from outside of the cell: Milkdown would answer only the first press in it
         scroller().scrollTop = 0
         await sleep(600)
         const p = paragraph(m, 'intro')

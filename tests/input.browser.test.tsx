@@ -345,6 +345,21 @@ describe('a table', { timeout: 60_000 }, () => {
     await check(m, () => paste(m, 'x'), table(`${HEAD} / Anna|x|x|first / Bert|Oslo|1991|second`))
   })
 
+  test('what is selected within one cell is copied as its text, not as a table', async () => {
+    const m = await open(T.replace('Rome', 'in **Rome** [b](o.md)').replace('Oslo', '2*3_4'))
+    const copied = async (text: string, select: string) => {
+      await caret(m, text)
+      await keys(select)
+      const clipboardData = new DataTransfer()
+      m.editor.view().dom.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
+      return clipboardData.getData('text/plain')
+    }
+    const all = '{Home}{Shift>}{End}{/Shift}'
+    expect(await copied('Rome', all)).toBe('in **Rome** [b](o.md)')
+    expect(await copied('Rome', '{Home}{Shift>}{ArrowRight>7/}{/Shift}')).toBe('in **Rome**')
+    expect(await copied('2*3_4', all)).toBe('2*3_4')
+  })
+
   test('after a row or column was deleted, typing replaces nothing', async () => {
     const menu = async (m: App, text: string, line: 'row' | 'col') => {
       await caret(m, 'Anna')
@@ -367,6 +382,38 @@ describe('a table', { timeout: 60_000 }, () => {
     await keys('X')
     expect(shown(m)).toContain('X')
     expect(shown(m).replace('X', '')).toBe(table(`${HEAD} / Bert|Oslo|1991|second`))
+    // nothing comes into the place of the last ones
+    await undo()
+    await undo()
+    await menu(m, 'note', 'col')
+    await keys('X')
+    expect(shown(m)).toBe(table('name|town|yearX / Anna|Rome|1990 / Bert|Oslo|1991'))
+    await undo()
+    await undo()
+    await menu(m, 'Oslo', 'row')
+    await keys('X')
+    expect(shown(m).replace('X', '')).toBe(table(`${HEAD} / Anna|Rome|1990|first`))
+    // with an empty cell beside it, and with only one row
+    for (const [text, wanted] of [
+      [T.replace('1991', ''), 'name|town|yearX / Anna|Rome|1990 / Bert|Oslo|'],
+      [T.replace(/\| Bert.*\n/, ''), 'name|town|yearX / Anna|Rome|1990'],
+      ['top\n\n| one | note |\n| --- | --- |\n| Anna | first |\n\nend\n', 'oneX / Anna'],
+    ]) {
+      const other = await open(text)
+      await menu(other, 'note', 'col')
+      await keys('X')
+      expect(shown(other)).toBe(table(wanted))
+    }
+  })
+
+  test('an undo in another table is not taken for a deleted row or column', async () => {
+    const m = await open(`| one |\n| --- |\n| small |\n\n${T}`)
+    await caret(m, 'small', 'around')
+    await keys('X')
+    await drag(cell(m, 'Rome'), cell(m, '1991'))
+    await undo()
+    await keys('Y')
+    expect(shown(m)).toBe(`table(one / Y)\n${table(`${HEAD} / Anna|Rome|1990|first / Bert|Oslo|1991|second`)}`)
   })
 
   test('nothing typed in a cell tears the table', async () => {

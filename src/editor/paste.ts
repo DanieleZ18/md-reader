@@ -1,7 +1,7 @@
-// What is pasted, and where it goes.
+// What is pasted, and where it goes. And what is copied out of a cell of a table.
 
 import type { Ctx } from '@milkdown/kit/ctx'
-import { parserCtx } from '@milkdown/kit/core'
+import { parserCtx, schemaCtx, serializerCtx } from '@milkdown/kit/core'
 import { isTextOnlySlice } from '@milkdown/kit/prose'
 import { cellAround } from '@milkdown/kit/prose/tables'
 import { closeHistory } from 'prosemirror-history'
@@ -50,6 +50,16 @@ export function pasteProps(ctx: Ctx): EditorProps {
   }
 
   return {
+    // Out of formatted text in a cell Milkdown makes a table with this one cell.
+    clipboardTextSerializer({ content, openStart, openEnd }) {
+      const { topNodeType, nodes } = ctx.get(schemaCtx)
+      const doc = topNodeType.create(null, content)
+      const $from = doc.resolve(openStart)
+      const { parent } = $from
+      const formatted = parent.childCount > 1 || !parent.firstChild?.isText
+      if (!formatted || !cellAround($from) || !$from.sameParent(doc.resolve(doc.content.size - openEnd))) return ''
+      return ctx.get(serializerCtx)(topNodeType.create(null, nodes.paragraph.create(null, parent.content))).trimEnd()
+    },
     clipboardTextParser(text, $at, _plain, { state }) {
       const { $from, $to } = state.selection
       return textSlice(text, $at, $at.pos === $from.pos ? $to : $at)

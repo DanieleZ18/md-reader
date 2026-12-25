@@ -272,7 +272,6 @@ describe('floating parts of the editor', () => {
       const cell = all(`${PM} .table-wrapper > table td`)[1]
       await userEvent.click(cell)
       await userEvent.hover(cell)
-      // looked up again each time: the table may be drawn anew after a click
       const handle = () => one(`${PM} [data-role="col-drag-handle"]`)
       await waitFor(() => handle().dataset.show === 'true')
       const places = () =>
@@ -324,7 +323,8 @@ describe('the handles of a table', () => {
       const cells = () => all(`${PM} .table-wrapper > table :is(th, td)`)
       for (const [index, name, count] of [[0, 'row', 2], [2, 'row', 2], [1, 'col', 3]] as const) {
         await userEvent.click(all(`${PM} > p`)[0])
-        await sleep(100)
+        // Milkdown hides the handles 200 ms after the pointer has left, even if it is back
+        await sleep(300)
         const [x, y] = await reach(cells()[index], name)
         const what = `${name} of cell ${index}`
         expect(document.elementFromPoint(x, y)?.closest('[data-role]'), what).toBe(role(name))
@@ -359,6 +359,8 @@ describe('a press on a handle, in a table that is longer than the window', () =>
   /** shows the handles and presses one for as long as a hand does */
   async function press(row: number, column: number, name: 'row' | 'col') {
     const [x, y] = await middleOf(row, column)
+    // the page has moved under the pointer: past the 200 ms after which Milkdown hides the handles
+    await sleep(250)
     await mouseAt('mouseMoved', x + 6, y + 1)
     await sleep(60)
     await mouseAt('mouseMoved', x, y)

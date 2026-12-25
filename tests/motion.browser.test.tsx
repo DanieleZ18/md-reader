@@ -345,6 +345,7 @@ test('the compositor does every movement on its own', async () => {
 
   interface TraceEvent {
     name: string
+    pid: number
     id2?: { local?: string }
     args?: {
       data?: {
@@ -361,10 +362,11 @@ test('the compositor does every movement on its own', async () => {
   const complete = new Promise<void>((resolve) => session().on('Tracing.tracingComplete', () => resolve()))
   await session().send('Tracing.start', {
     transferMode: 'ReportEvents',
-    traceConfig: { includedCategories: ['blink.animations', 'devtools.timeline', 'disabled-by-default-devtools.timeline'] },
+    traceConfig: { includedCategories: ['blink.animations', 'blink.user_timing', 'devtools.timeline', 'disabled-by-default-devtools.timeline'] },
   })
   // on a busy computer the page begins to record later than this returns
   await sleep(400)
+  performance.mark('this page')
   const steps: (() => unknown)[] = [
     () => collapse(true),
     () => collapse(false),
@@ -391,7 +393,9 @@ test('the compositor does every movement on its own', async () => {
   await complete
   session().off('Tracing.dataCollected', collect as never)
 
-  const all = events.filter((e) => e.name === 'Animation')
+  // the browser records all of its pages, and in others of them other tests are running
+  const { pid } = events.find((e) => e.name === 'this page')!
+  const all = events.filter((e) => e.name === 'Animation' && e.pid === pid)
   const nameOf = new Map(
     all.flatMap((e) => {
       const { nodeName, displayName } = e.args?.data ?? {}

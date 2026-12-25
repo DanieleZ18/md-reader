@@ -97,7 +97,7 @@ describe('editor slots', () => {
       return { text: el.textContent, y: Math.round(el.getBoundingClientRect().top - edge) }
     }
     const seen = atTop()
-    expect(seen.text).toContain('section_')
+    expect(seen.text).toMatch(/doc1_section_|文档 1 的第/)
 
     editor.open('short', '# short\n\n一段。\n')
     await frame()

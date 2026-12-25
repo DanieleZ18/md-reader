@@ -3,12 +3,16 @@ import {
   editorViewCtx,
   nodeViewCtx,
   parserCtx,
+  remarkCtx,
+  schemaCtx,
   serializerCtx,
 } from '@milkdown/kit/core'
+import { ParserState, SerializerState } from '@milkdown/kit/transformer'
 import { EditorState, Plugin, Selection } from 'prosemirror-state'
 import type { EditorView, NodeView } from 'prosemirror-view'
 import type { Node as PMNode } from 'prosemirror-model'
 import { redo, undo } from 'prosemirror-history'
+import { listener } from '@milkdown/kit/plugin/listener'
 import { uploadPlugin } from '@milkdown/kit/plugin/upload'
 import { syncHeadingIdPlugin } from '@milkdown/kit/preset/commonmark'
 import { headPrefix } from '../lib/headPrefix'
@@ -37,6 +41,7 @@ import { closeFloating, focusCaret, keyboardIsFree, keyboardPlugin } from './key
 import { itemsAfterUndo, prepareLoaded } from './loadedDoc'
 import { docToMarkdown, setupMarkdown } from './markdown'
 import { followCaret, followTop, isAtStart, startOf, topBlock, type Top } from './place'
+import { setupTables } from './tableView'
 import { setupTyping } from './typing'
 import './editor.css'
 
@@ -376,14 +381,23 @@ export async function createEditor(
     // It would write a pasted picture into the text as a blob: address, which is
     // gone with the page. refuseFiles below answers such a paste instead.
     await crepe.editor.remove(uploadPlugin)
+    // Nobody listens. It writes out the whole text whenever one is opened, which
+    // takes half a second for a long one.
+    await crepe.editor.remove(listener)
     // Nothing uses the ids it gives to headings. It goes through the whole
     // document with every key, and on opening it changes one heading at a time,
     // which takes seconds for a large file.
     await crepe.editor.remove(syncHeadingIdPlugin)
     await setupMarkdown(crepe.editor)
+    await setupTables(crepe.editor)
     await setupTyping(crepe.editor, (text) => noticeHandler?.(text))
     await crepe.create()
     const ctx = crepe.editor.ctx
+    // Milkdown goes through all texts with one and the same state. What is left in
+    // it when a text cannot be taken would get into every one that comes after.
+    const [schema, remark] = [ctx.get(schemaCtx), ctx.get(remarkCtx)]
+    ctx.set(parserCtx, (text) => ParserState.create(schema, remark)(text))
+    ctx.set(serializerCtx, (doc) => SerializerState.create(schema, remark)(doc))
     const serializer = ctx.get(serializerCtx)
     const slot: Slot = {
       crepe,
@@ -586,7 +600,7 @@ export async function createEditor(
     const to = e.relatedTarget as HTMLElement | null
     if (to && root.contains(to)) return
     // Nobody took the keyboard, what had it is about to go: a code block that
-    // is undone, the button that adds a row to a table, the list of languages.
+    // is undone, the list of languages.
     const vanished = !to && !pressed && cur.root.contains(from)
     const fromLinkBox = from.closest('.milkdown-link-edit') !== null
     // later, because this may be in the middle of a change to the page

@@ -11,7 +11,7 @@ import {
   selectedRect,
   TableMap,
 } from '@milkdown/kit/prose/tables'
-import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model'
+import { Fragment, Slice, type Node as PMNode, type ResolvedPos } from 'prosemirror-model'
 import { type EditorState, Plugin, Selection, TextSelection, type Transaction } from 'prosemirror-state'
 import type { EditorView } from 'prosemirror-view'
 
@@ -25,24 +25,9 @@ function wholeCells(selection: Selection): CellSelection | null {
 }
 
 export const tableSelection = new Plugin({
-  props: {
-    handleDOMEvents: {
-      // ProseMirror takes a press on the handle of a row or a column for one at the
-      // start of the table and puts the caret there. The table is drawn anew for
-      // that, and the click that follows meets nothing any more.
-      mousedown(view, e) {
-        if (e.button !== 0 || !(e.target as Element).closest('.cell-handle')) return false
-        // the rest as ProseMirror does it; the browser must not begin to drag either
-        e.preventDefault()
-        if (!view.hasFocus()) view.focus()
-        return true
-      },
-    },
-  },
   view(view) {
-    // Milkdown keeps the first press of the mouse from prosemirror-tables, so
-    // the browser selects text. It is replaced only when the button is up: a new
-    // selection in between would end the drag.
+    // The browser selects text (for the mouse see tableMouse.ts). It is replaced
+    // only when the button is up: a new selection in between would end the drag.
     const settle = () =>
       setTimeout(() => {
         const cells = !view.isDestroyed && view.editable && wholeCells(view.state.selection)
@@ -50,31 +35,30 @@ export const tableSelection = new Plugin({
       })
     document.addEventListener('mouseup', settle)
     document.addEventListener('keyup', settle)
-    // The menu of a row or column deletes when it is pressed. The click that
-    // follows would select what has moved into its place.
-    const onClick = (e: MouseEvent) => {
-      const inMenu = (e.target as Element).closest('.button-group')
-      if (inMenu && !(view.state.selection instanceof CellSelection)) e.stopPropagation()
-    }
-    view.dom.addEventListener('click', onClick, true)
     return {
       destroy() {
-        view.dom.removeEventListener('click', onClick, true)
         document.removeEventListener('mouseup', settle)
         document.removeEventListener('keyup', settle)
       },
     }
   },
-  // A row or column that is deleted leaves its neighbour selected, and the next
-  // letter would replace all of it.
+  // A row or column that is deleted leaves others selected, and the next letter would replace them.
   appendTransaction(transactions, before, state) {
     const [old, now] = [before.selection, state.selection]
-    if (!transactions.some((tr) => tr.docChanged)) return null
-    if (!(old instanceof CellSelection && now instanceof CellSelection)) return null
-    const size = (cells: CellSelection) => TableMap.get(cells.$anchorCell.node(-1)).map.length
-    if (size(now) >= size(old)) return null
-    const at = Math.min(now.$anchorCell.pos, now.$headCell.pos)
-    return state.tr.setSelection(Selection.near(state.doc.resolve(at + 1)))
+    if (!(old instanceof CellSelection) || now.empty || !transactions.some((tr) => tr.docChanged)) return null
+    const $cell = now instanceof CellSelection ? now.$anchorCell : cellAround(now.$from)
+    const mapped = (pos: number) => transactions.reduce((pos, tr) => tr.mapping.map(pos), pos)
+    // an undo may have led to another table
+    if ($cell?.before(-1) !== mapped(old.$anchorCell.before(-1))) return null
+    const size = ($cell: ResolvedPos) => TableMap.get($cell.node(-1)).map.length
+    if (size($cell) >= size(old.$anchorCell)) return null
+    const first = (cells: CellSelection) => Math.min(cells.$anchorCell.pos, cells.$headCell.pos)
+    // the neighbour that has come to the place
+    if (now instanceof CellSelection) {
+      return state.tr.setSelection(Selection.near(state.doc.resolve(first(now) + 1)))
+    }
+    // behind the last column there is none, and it is the text of some other cells
+    return state.tr.setSelection(Selection.near(state.doc.resolve(mapped(first(old))), -1))
   },
 })
 

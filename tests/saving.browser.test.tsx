@@ -44,10 +44,13 @@ async function edit({ store, editor }: App) {
 }
 
 const banners = () => [...document.querySelectorAll('.mdr-banner-text')].map((e) => e.textContent)
+/** not in the picture of a dialog that is just fading out, as the test before may leave one */
 const button = (label: string) =>
-  [...document.querySelectorAll<HTMLElement>('.mdr-banner-btn, .mdr-dialog-btn')].find(
-    (b) => b.textContent === label,
-  )
+  [
+    ...document.querySelectorAll<HTMLElement>(
+      '.mdr-banner-btn, :not(.mdr-leaving) > .mdr-dialog .mdr-dialog-btn',
+    ),
+  ].find((b) => b.textContent === label)
 const press = async (label: string) => {
   await waitFor(() => button(label) !== undefined)
   button(label)!.click()

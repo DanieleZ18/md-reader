@@ -1158,7 +1158,10 @@ body {
   animation: none;
 }
 
-.milkdown .editor.ProseMirror > *:first-child {
+/* Crepe's caret is an element in front of the first block, and is there only as long as nothing is
+   selected: the text would move with every selection. It must not count for more than the block. */
+.milkdown .editor.ProseMirror > *:first-child,
+.milkdown .editor.ProseMirror > :where(.prosemirror-virtual-cursor, .ProseMirror-widget):first-child + * {
   margin-top: 0;
 }
 
@@ -1652,13 +1655,14 @@ body {
 }
 
 /* Paint containment on the top-level block would clip the open language menu and
-   the menu above a table column. Layout containment stays: without it the margins
-   inside the block collapse and the text jumps. Paragraphs are left out, so that
-   :has() has nothing to search in most of a long document. */
+   the menu above a table column (for "closing" see tableView.ts). Layout
+   containment stays: without it the margins inside the block collapse and the text
+   jumps. Paragraphs are left out, so that :has() has nothing to search in most of
+   a long document. */
 .milkdown .editor.ProseMirror
   > :is(.milkdown-code-block, .milkdown-table-block, ul, ol, blockquote):has(
     .language-button[data-expanded='true'],
-    .cell-handle .button-group[data-show='true']
+    .cell-handle .button-group:is([data-show='true'], [data-closing])
   ) {
   content-visibility: visible;
   contain: layout;
@@ -2048,7 +2052,13 @@ body {
   display: none;
 }
 
+/* the line itself lies on the edge of a cell, and a click there is one in the cell */
+.milkdown .milkdown-table-block .line-handle {
+  pointer-events: none;
+}
+
 .mdr-editor-slot .milkdown .milkdown-table-block .line-handle[data-role] .add-button {
+  pointer-events: auto;
   display: grid;
   place-items: center;
   width: 16px;
@@ -2124,6 +2134,13 @@ body {
   content-visibility: auto;
   contain-intrinsic-size: auto 120px;
   overflow-clip-margin: 4px;
+}
+
+/* Not for what is no part of the text. Crepe's caret has no style of its own before it is drawn for
+   the first time: out of sight it would take up these 120px, and move all of the text. And of the
+   line that is the caret between two blocks only the first 4px would be seen. */
+.milkdown .ProseMirror > .ProseMirror-widget {
+  content-visibility: visible;
 }
 
 /* ---------- notices above the document ---------- */

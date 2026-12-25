@@ -10,6 +10,7 @@ import { FADE } from './fade'
 import { linkBox } from './linkBox'
 import { pasteProps } from './paste'
 import { addRowAtEnd, tableSelection } from './tableCells'
+import { tableMouse } from './tableMouse'
 import { continueName, strictRules } from './typingRules'
 
 /** Enter behind a finished task: what comes next is still to be done. */
@@ -61,7 +62,6 @@ function noMenuInCells(ctx: Ctx) {
  */
 function caretRoom() {
   let byMouse = false
-  let pressedLast = false
   const sides = (room: number, beside: number, forMouse: number) => ({
     get top() {
       return byMouse ? forMouse : room
@@ -77,27 +77,11 @@ function caretRoom() {
       scrollThreshold: sides(FADE, 0, 0),
       scrollMargin: sides(FADE + 2, 5, 5),
     },
-    // ProseMirror marks what the mouse has selected. Milkdown does not: it answers
-    // the press in a cell of a table itself, a frame later, when the button may be
-    // up again.
     watch: new Plugin({
-      props: {
-        handleDOMEvents: {
-          pointerdown() {
-            pressedLast = true
-            return false
-          },
-          keydown() {
-            pressedLast = false
-            return false
-          },
-        },
-      },
       state: {
         init: () => null,
         apply(tr) {
-          if (tr.getMeta('appendedTransaction')) return null
-          byMouse = tr.getMeta('pointer') === true || (pressedLast && tr.selectionSet && !tr.docChanged)
+          if (!tr.getMeta('appendedTransaction')) byMouse = tr.getMeta('pointer') === true
           return null
         },
       },
@@ -125,5 +109,6 @@ export async function setupTyping(editor: Editor, notice: (text: string) => void
       handleTextInput: (view, _from, _to, text) => continueName(view, text),
     }))
   })
-  editor.use([image, $prose(() => tableSelection), $prose(() => caret.watch), linkBox(notice), strictRules].flat())
+  const plugins = [tableMouse, tableSelection, caret.watch].map((plugin) => $prose(() => plugin))
+  editor.use([image, ...plugins, linkBox(notice), strictRules].flat())
 }

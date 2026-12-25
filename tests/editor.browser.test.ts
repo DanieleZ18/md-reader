@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { mountApp } from './mountApp'
+import { MAX_SLOTS } from '../src/editor/createEditor'
 import { ui } from '../src/state/ui'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -102,6 +103,64 @@ test('a long text whose later part the editor cannot take is shown as source', a
   m.files.fireChanged('D:\\t\\fine.md', 'modified')
   await expect.poll(() => m.store.get(second)!.mode).toBe('source')
   await expect.poll(() => area() === deep).toBe(true)
+})
+
+// as with one that is nested too deeply
+test('nothing of a text that could not be read gets into those that are opened after it', async () => {
+  const m = await mountApp()
+  const id = await open(m, 'D:\\t\\a.md', '# a\n')
+  const read = m.editor.view().state.schema.nodes.blockquote.spec.parseMarkdown
+  const { runner } = read
+  let depth = 0
+  read.runner = (...args: Parameters<typeof runner>) => {
+    if (++depth > 20) throw new Error('half-way')
+    runner(...args)
+  }
+  // another version of it stays in the same editor
+  m.files.mutate('D:\\t\\a.md', `${'>'.repeat(30)} quoted\n`)
+  m.files.fireChanged('D:\\t\\a.md', 'modified')
+  await expect.poll(() => m.store.get(id)!.mode).toBe('source')
+  read.runner = runner
+  // in every one of the editors that are kept
+  for (let i = 0; i <= MAX_SLOTS; i++) {
+    const next = await open(m, `D:\\t\\fine${i}.md`, `# fine ${i}\n`)
+    expect(m.store.get(next)!.mode).toBe('rich')
+    expect(m.editor.getMarkdown()).toBe(`# fine ${i}\n`)
+  }
+})
+
+test('nothing of a text that could not be written gets into the next one', async () => {
+  const text = '# first\n\n> quoted\n'
+  const m = await mountApp({ markdown: text })
+  const { id } = m.store.current()!
+  const written = m.editor.view().state.schema.nodes.blockquote.spec.toMarkdown
+  const { runner } = written
+  written.runner = () => {
+    throw new Error('half-way')
+  }
+  expect(() => m.editor.capture(id)).toThrow('half-way')
+  written.runner = runner
+  expect(m.editor.capture(id).markdown).toBe(text)
+})
+
+// it takes half a second for a long one
+test('a text is written out once when it is opened, to compare it with the file, and not again', async () => {
+  const m = await mountApp()
+  const id = await open(m, 'D:\\t\\a.md', '> quoted\n')
+  const written = m.editor.view().state.schema.nodes.blockquote.spec.toMarkdown
+  const { runner } = written
+  let count = 0
+  written.runner = (...args: Parameters<typeof runner>) => {
+    count++
+    return runner(...args)
+  }
+  // another version of it stays in the same editor
+  m.files.mutate('D:\\t\\a.md', '> other\n')
+  m.files.fireChanged('D:\\t\\a.md', 'modified')
+  await expect.poll(() => m.editor.view().dom.textContent).toContain('other')
+  await expect.poll(() => m.store.get(id)!.mode).toBe('rich')
+  await sleep(300)
+  expect(count).toBe(1)
 })
 
 test('a click in the outline brings the heading to the top and leaves the focus alone', async () => {
